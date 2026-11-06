@@ -448,6 +448,97 @@ def _extend_open_pairs(
     return route
 
 
+def _exhaustion_step(
+    route: typing.Sequence[typing.Tuple[int, int]],
+    food: typing.Set[typing.Tuple[int, int]],
+    health: int,
+) -> int:
+    """ルートを辿って体力が0になる手数。餌のマスなら、0になっても食べて100に戻る。"""
+    n = len(route)
+    hp = health
+    eaten: typing.Set[typing.Tuple[int, int]] = set()
+    foods_on_route = sum(1 for cell in route if cell in food)
+    # 餌は1つにつき1度だけ体力を戻す。最後の餌のあと、最大100手で尽きる。
+    limit = health + 100 * foods_on_route + 100
+    for step in range(1, limit + 1):
+        cell = route[step % n]
+        hp -= 1
+        if cell in food and cell not in eaten:
+            eaten.add(cell)
+            hp = 100
+        if hp <= 0:
+            return step
+    return limit
+
+
+def _extend_once_before_exhaustion(
+    route: typing.Sequence[typing.Tuple[int, int]],
+    food: typing.Set[typing.Tuple[int, int]],
+    health: int,
+    width: int,
+    height: int,
+    neck: typing.Optional[typing.Tuple[int, int]],
+) -> typing.Optional[typing.List[typing.Tuple[int, int]]]:
+    """尽きるマスからさかのぼり、餌も含む空き2マスへ閉路を1回だけ伸ばす。"""
+    n = len(route)
+    if n < 4:
+        return None
+    death_step = _exhaustion_step(route, food, health)
+    if death_step >= n:
+        start = (death_step - 1) % n
+        edge_indices = [(start - k) % n for k in range(n)]
+    else:
+        edge_indices = list(range(death_step - 1, -1, -1))
+
+    on_route = set(route)
+    for i in edge_indices:
+        start_cell = route[i]
+        end_cell = route[(i + 1) % n]
+        for dx, dy in ((0, 1), (0, -1), (-1, 0), (1, 0)):
+            side_start = (start_cell[0] + dx, start_cell[1] + dy)
+            side_end = (end_cell[0] + dx, end_cell[1] + dy)
+            # 餌マスも空き。ルート上と盤外は空きではない。
+            if side_start in on_route or side_end in on_route:
+                continue
+            if not _in_bounds(side_start[0], side_start[1], width, height):
+                continue
+            if not _in_bounds(side_end[0], side_end[1], width, height):
+                continue
+            if i + 1 == n:
+                extended = list(route) + [side_start, side_end]
+            else:
+                extended = (
+                    list(route[: i + 1]) + [side_start, side_end] + list(route[i + 1 :])
+                )
+            if neck is not None and extended[1] == neck:
+                continue
+            if _is_valid_cycle(extended):
+                return extended
+    return None
+
+
+def _extend_open_pairs_from_exhaustion(
+    cycle: typing.Sequence[typing.Sequence[int]],
+    food: typing.Set[typing.Tuple[int, int]],
+    health: int,
+    width: int,
+    height: int,
+    neck: typing.Optional[typing.Tuple[int, int]],
+) -> typing.List[typing.List[int]]:
+    """体力が尽きる地点からさかのぼって伸ばし、尽きる地点を計算し直して繰り返す。"""
+    route = [(cell[0], cell[1]) for cell in cycle]
+    if health <= 0 or len(route) < 4:
+        return [[x, y] for x, y in route]
+    while len(route) + 2 <= width * height:
+        extended = _extend_once_before_exhaustion(
+            route, food, health, width, height, neck
+        )
+        if extended is None:
+            break
+        route = extended
+    return [[x, y] for x, y in route]
+
+
 def build_cycle(
     head: typing.Tuple[int, int],
     body: typing.Sequence[typing.Tuple[int, int]],
@@ -514,8 +605,38 @@ def _store_route(game_state: typing.Dict, reason: str) -> None:
     print(f"ROUTE {reason}: cells={len(route)} perimeter={perimeter} head={list(head)}")
     _routes[game_id] = {
         "route": route,
+        "food_route": None,
         "snake_length": game_state["you"]["length"],
     }
+
+
+def _food_route_for_deadly_loop(
+    game_state: typing.Dict,
+    route: typing.Sequence[typing.Sequence[int]],
+    head: typing.Tuple[int, int],
+    neck: typing.Optional[typing.Tuple[int, int]],
+) -> typing.Optional[typing.List[typing.List[int]]]:
+    """今の周回を生き延びられないとき、頭を先頭にした餌ルートを返す。"""
+    health = game_state["you"].get("health")
+    # あと一周する手数が体力以下なら、この周回の途中で餓死する。
+    if health is None or not route or health > len(route):
+        return None
+    cells = [(cell[0], cell[1]) for cell in route]
+    try:
+        index = cells.index(head)
+    except ValueError:
+        return None
+    rotated = cells[index:] + cells[:index]
+    width = game_state["board"]["width"]
+    height = game_state["board"]["height"]
+    food = {(item["x"], item["y"]) for item in game_state["board"]["food"]}
+    extended = _extend_open_pairs_from_exhaustion(
+        rotated, food, health, width, height, neck
+    )
+    print(
+        f"ROUTE: 周回を生き延びられないため餌ルートへ移る health={health} cells={len(extended)}"
+    )
+    return extended
 
 
 def _next_move_on_route(
@@ -603,9 +724,15 @@ def move(game_state: typing.Dict) -> typing.Dict:
     else:
         state["snake_length"] = length
 
-    head, _neck = _head_and_neck(game_state)
+    head, neck = _head_and_neck(game_state)
     route = state["route"]
-    next_move = _next_move_on_route(route, head) if route else None
+    food_route = state.get("food_route")
+    if food_route is None:
+        food_route = _food_route_for_deadly_loop(game_state, route, head, neck)
+        if food_route is not None:
+            state["food_route"] = food_route
+    active = food_route if food_route is not None else route
+    next_move = _next_move_on_route(active, head) if active else None
     if next_move is None:
         print(f"MOVE {game_state['turn']}: ルート上に頭がない。退避する")
         next_move = _fallback_move(game_state)

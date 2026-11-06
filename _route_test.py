@@ -104,6 +104,33 @@ def test_extend_open_pair():
     print("extend open pair ok")
 
 
+def test_extend_food_before_exhaustion():
+    # 下段の (2,0) が餌。(2,1)→(3,1) の下が餌と空き。
+    cycle = [
+        [0, 1],
+        [0, 0],
+        [1, 0],
+        [1, 1],
+        [2, 1],
+        [3, 1],
+        [3, 2],
+        [2, 2],
+        [1, 2],
+        [0, 2],
+    ]
+    food = {(2, 0)}
+    # 5手目で (3,1) に着いて尽きる。その手前の辺から餌へ伸ばせる。
+    reached = main._extend_open_pairs_from_exhaustion(cycle, food, 5, 4, 3, None)
+    assert [2, 0] in reached
+    assert [3, 0] in reached
+    assert reached[0] == [0, 1]
+    assert main._is_valid_cycle([(c[0], c[1]) for c in reached])
+    # 2手目で尽きるため、餌の辺まで辿らない。
+    missed = main._extend_open_pairs_from_exhaustion(cycle, food, 2, 4, 3, None)
+    assert missed == cycle
+    print("extend food before exhaustion ok")
+
+
 def test_fixed_cases():
     cases = [
         ((5, 5), [(5, 4), (5, 3)], []),
@@ -137,7 +164,13 @@ def test_random(n=80):
     print(f"random ok {ok}")
 
 
-def game_state(game_id, turn, snake, food, width=11, height=11):
+def game_state(game_id, turn, snake, food, width=11, height=11, health=None):
+    you = {
+        "length": len(snake),
+        "body": [{"x": x, "y": y} for x, y in snake],
+    }
+    if health is not None:
+        you["health"] = health
     return {
         "game": {"id": game_id},
         "turn": turn,
@@ -147,10 +180,7 @@ def game_state(game_id, turn, snake, food, width=11, height=11):
             "food": [{"x": x, "y": y} for x, y in food],
             "snakes": [],
         },
-        "you": {
-            "length": len(snake),
-            "body": [{"x": x, "y": y} for x, y in snake],
-        },
+        "you": you,
     }
 
 
@@ -188,9 +218,49 @@ def test_recompute_timing():
     print("recompute timing ok")
 
 
+def test_food_route_only_on_deadly_loop():
+    main._routes.clear()
+    cycle = [
+        [0, 1],
+        [0, 0],
+        [1, 0],
+        [1, 1],
+        [2, 1],
+        [3, 1],
+        [3, 2],
+        [2, 2],
+        [1, 2],
+        [0, 2],
+    ]
+    snake = [(0, 1), (0, 2)]
+    food = [(2, 0)]
+    main._routes["gf"] = {
+        "route": [list(cell) for cell in cycle],
+        "food_route": None,
+        "snake_length": len(snake),
+    }
+    # 一周が10手。体力100なら餌へ寄らない。
+    main.move(game_state("gf", 0, snake, food, width=4, height=3, health=100))
+    assert main._routes["gf"]["food_route"] is None
+    assert main._routes["gf"]["route"] == cycle
+
+    # 体力5ならこの周回で餓死する。餌を挟んだルートへ移る。
+    main.move(game_state("gf", 1, snake, food, width=4, height=3, health=5))
+    food_route = main._routes["gf"]["food_route"]
+    assert [2, 0] in food_route
+    assert [3, 0] in food_route
+    assert food_route[0] == [0, 1]
+    # 一度移ったら、作り直すまでそのルートを保持する。
+    main.move(game_state("gf", 2, snake, food, width=4, height=3, health=4))
+    assert main._routes["gf"]["food_route"] == food_route
+    print("food route only on deadly loop ok")
+
+
 if __name__ == "__main__":
     test_extend_open_pair()
+    test_extend_food_before_exhaustion()
     test_fixed_cases()
     test_random()
     test_recompute_timing()
+    test_food_route_only_on_deadly_loop()
     print("all passed")
