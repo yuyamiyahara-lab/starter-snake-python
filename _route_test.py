@@ -18,27 +18,18 @@ def assert_cycle(route, head, body, food, width, height):
         assert abs(a[0] - b[0]) + abs(a[1] - b[1]) == 1, (a, b)
     a, b = cells[-1], cells[0]
     assert abs(a[0] - b[0]) + abs(a[1] - b[1]) == 1, (a, b)
-    food_set = set(food)
-    for cell in cells:
-        assert cell not in food_set, cell
-    blocked = main._cycle_blocked(width, height, food_set)
-    expected = {
-        (x, y)
-        for x in range(width)
-        for y in range(height)
-        if (x == 0 or y == 0 or x == width - 1 or y == height - 1)
-        and (x, y) not in blocked
-    }
-    missing = expected - set(cells)
-    # 迂回路が互いに塞ぎ合うとき、入れない外周マスだけ欠ける。
-    assert len(missing) <= 4, missing
+    for x, y in cells:
+        assert 0 <= x < width and 0 <= y < height, (x, y)
+    # 頭からしっぽの閉路では、末尾が首で、体はそこから逆順に並ぶ。
+    if len(body) >= 3 and len(set(body)) == len(body) and cells[-1] == body[1]:
+        for index in range(1, len(body)):
+            assert cells[-index] == body[index], (index, cells[-index], body[index])
 
 
 def simulate(width, height, snake, food, steps=300):
     head = snake[0]
     route = main.build_cycle(head, snake, food, width, height)
     assert_cycle(route, head, snake, food, width, height)
-    food_set = set(food)
     body = list(snake)
     for step in range(steps):
         move = main._next_move_on_route(route, body[0])
@@ -46,7 +37,6 @@ def simulate(width, height, snake, food, steps=300):
         dx, dy = DELTAS[move]
         nxt = (body[0][0] + dx, body[0][1] + dy)
         assert 0 <= nxt[0] < width and 0 <= nxt[1] < height, nxt
-        assert nxt not in food_set, (step, nxt)
         body = [nxt] + body[:-1]
     return route
 
@@ -68,6 +58,32 @@ def random_snake(width, height, rng):
         snake.append(nxt)
         occupied.add(nxt)
     return snake
+
+
+def test_head_to_tail_cycle():
+    body = [(2, 2), (2, 1), (2, 0)]
+    # 空きの道があるので、離れた餌は踏まない。
+    cycle, tail_index = main._cycle_along_body(body, {(0, 0)}, 5, 5)
+    assert cycle[0] == (2, 2)
+    assert cycle[tail_index] == (2, 0)
+    assert cycle[-1] == (2, 1)
+    assert (0, 0) not in cycle
+    route = main.build_cycle((2, 2), body, [(0, 0)], 5, 5)
+    assert [0, 0] not in route
+
+    # 頭の周囲が餌だけなので、塞いでいる餌を通る。
+    blocked_body = [(0, 1), (0, 0), (1, 0)]
+    foods = {
+        (x, y)
+        for x in range(3)
+        for y in range(3)
+        if (x, y) not in blocked_body
+    }
+    forced, forced_tail = main._cycle_along_body(blocked_body, foods, 3, 3)
+    assert forced[forced_tail] == (1, 0)
+    assert any(cell in foods for cell in forced[: forced_tail + 1])
+    assert main._is_valid_cycle(forced)
+    print("head to tail cycle ok")
 
 
 def test_extend_open_pair():
@@ -257,6 +273,7 @@ def test_food_route_only_on_deadly_loop():
 
 
 if __name__ == "__main__":
+    test_head_to_tail_cycle()
     test_extend_open_pair()
     test_extend_food_before_exhaustion()
     test_fixed_cases()

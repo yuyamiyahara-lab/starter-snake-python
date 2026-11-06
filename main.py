@@ -117,6 +117,50 @@ def _bfs(
     return None
 
 
+def _bfs_min_food(
+    start: typing.Tuple[int, int],
+    goal: typing.Tuple[int, int],
+    blocked: typing.Set[typing.Tuple[int, int]],
+    food: typing.Set[typing.Tuple[int, int]],
+    width: int,
+    height: int,
+) -> typing.Optional[typing.List[typing.Tuple[int, int]]]:
+    """start から goal への路。空きを優先し、塞がっているときだけ餌を踏む。"""
+    if start in blocked or goal in blocked:
+        return None
+    if start == goal:
+        return [start]
+
+    prev: typing.Dict[
+        typing.Tuple[int, int], typing.Optional[typing.Tuple[int, int]]
+    ] = {start: None}
+    cost = {start: 0}
+    settled = set()
+    queue: typing.Deque[typing.Tuple[int, int]] = deque([start])
+    while queue:
+        cur = queue.popleft()
+        if cur in settled:
+            continue
+        settled.add(cur)
+        if cur == goal:
+            return _reconstruct(prev, goal)
+        for nxt in _neighbors(cur, width, height):
+            if nxt in blocked or nxt in settled:
+                continue
+            # 空きはコスト0で列の先頭、餌はコスト1で列の末尾。
+            step = 1 if nxt in food else 0
+            new_cost = cost[cur] + step
+            if nxt in cost and cost[nxt] <= new_cost:
+                continue
+            cost[nxt] = new_cost
+            prev[nxt] = cur
+            if step == 0:
+                queue.appendleft(nxt)
+            else:
+                queue.append(nxt)
+    return None
+
+
 def _bridge(
     start: typing.Tuple[int, int],
     goal: typing.Tuple[int, int],
@@ -399,14 +443,17 @@ def _extend_open_pair_once(
     width: int,
     height: int,
     neck: typing.Optional[typing.Tuple[int, int]],
+    edge_end: typing.Optional[int] = None,
 ) -> typing.Optional[typing.List[typing.Tuple[int, int]]]:
     """連続する2マスの同じ方向にある空き2マスへ、閉路を1回だけ伸ばす。"""
     n = len(route)
     if n < 4:
         return None
     on_route = set(route)
+    # edge_end があるときは、その手前の辺だけを伸ばす。しっぽから首までは体なので残す。
+    last = n if edge_end is None else max(0, min(edge_end, n))
     # 上、下、左、右の順に見る。
-    for i in range(n):
+    for i in range(last):
         start = route[i]
         end = route[(i + 1) % n]
         for dx, dy in ((0, 1), (0, -1), (-1, 0), (1, 0)):
@@ -436,15 +483,21 @@ def _extend_open_pairs(
     width: int,
     height: int,
     neck: typing.Optional[typing.Tuple[int, int]],
+    edge_end: typing.Optional[int] = None,
 ) -> typing.List[typing.Tuple[int, int]]:
     """空き2マスへの伸ばしを、見つからなくなるまで先頭から繰り返す。"""
     route = list(cycle)
+    limit = edge_end
     # 1回で2マス増える。盤面のマス数を超えれば、それ以上は伸ばせない。
     while len(route) + 2 <= width * height:
-        extended = _extend_open_pair_once(route, food, width, height, neck)
+        extended = _extend_open_pair_once(
+            route, food, width, height, neck, limit
+        )
         if extended is None:
             return route
         route = extended
+        if limit is not None:
+            limit += 2
     return route
 
 
@@ -539,6 +592,34 @@ def _extend_open_pairs_from_exhaustion(
     return [[x, y] for x, y in route]
 
 
+def _cycle_along_body(
+    body: typing.Sequence[typing.Tuple[int, int]],
+    food: typing.Set[typing.Tuple[int, int]],
+    width: int,
+    height: int,
+) -> typing.Optional[typing.Tuple[typing.List[typing.Tuple[int, int]], int]]:
+    """頭から空きを通ってしっぽへ行き、体を戻って閉じる閉路と、しっぽの位置。"""
+    if len(body) < 3 or len(set(body)) != len(body):
+        return None
+    head = body[0]
+    tail = body[-1]
+    # 首から、しっぽのひとつ前まで。頭としっぽは路の端点にする。
+    blocked = set(body[1:-1])
+    path = _bfs_min_food(head, tail, blocked, food, width, height)
+    if path is None:
+        return None
+    # しっぽの次は、体を頭の方へ戻る順。末尾が首になり、頭へ閉じる。
+    cycle = list(path) + list(reversed(body[1:-1]))
+    if len(cycle) > 1 and cycle[1] == body[1]:
+        return None
+    if not _is_valid_cycle(cycle):
+        return None
+    stepped = [cell for cell in path[1:-1] if cell in food]
+    if stepped:
+        print(f"ROUTE: 餌で塞がれているため通る {[list(cell) for cell in stepped]}")
+    return cycle, len(path) - 1
+
+
 def build_cycle(
     head: typing.Tuple[int, int],
     body: typing.Sequence[typing.Tuple[int, int]],
@@ -546,9 +627,18 @@ def build_cycle(
     width: int,
     height: int,
 ) -> typing.Optional[typing.List[typing.List[int]]]:
-    """頭を始点かつ終点とし、餌を避け、外周マスをできるだけ多く含む単純閉路。"""
+    """頭を始点とする単純閉路。体が3マス以上なら頭からしっぽまでを優先する。"""
     neck = body[1] if len(body) > 1 else None
     food_set = set(food)
+    along_body = _cycle_along_body(list(body), food_set, width, height)
+    if along_body is not None:
+        cycle, tail_index = along_body
+        # 伸ばすのは頭からしっぽの手前まで。しっぽから首までは体の並びを保つ。
+        cycle = _extend_open_pairs(
+            cycle, food_set, width, height, neck, tail_index
+        )
+        return [[x, y] for x, y in cycle]
+
     blocked = _cycle_blocked(width, height, food_set)
     if head in blocked:
         print("ROUTE: 頭を含む閉路が存在しない")

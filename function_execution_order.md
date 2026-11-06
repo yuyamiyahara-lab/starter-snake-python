@@ -10,20 +10,24 @@
 2. `_store_route`
 3. `_head_and_neck`
 4. `build_cycle`
-   1. `_cycle_blocked`
-   2. `_perimeter_ring`
+   1. 体が3マス以上のとき `_cycle_along_body`
+      1. `_bfs_min_food` で頭からしっぽへ行く。空きを優先し、塞がっていれば餌を踏む
+      2. しっぽから首まで体を戻して閉路にする
+      3. `_extend_open_pairs` で、頭からしっぽの手前だけ空き2マスへ伸ばす
+   2. 頭からしっぽの閉路が作れないとき `_cycle_blocked`
+   3. `_perimeter_ring`
       1. `_perimeter_cells`
       2. 外周を時計回りにたどる。餌で塞がれた区間では `_bridge` を呼ぶ
       3. `_bridge` は `_bfs` を呼ぶ。`_bfs` は `_neighbors` と `_reconstruct` を使う
       4. `_is_valid_cycle` で閉路かを確認する。判定には `_adjacent` を使う
-   3. 頭がその閉路上にあるとき `_rotate_cycle`
-   4. 頭が外周の外にあるとき `_splice_head`
+   4. 頭がその閉路上にあるとき `_rotate_cycle`
+   5. 頭が外周の外にあるとき `_splice_head`
       1. `_bfs` で頭から外周上のマスへの路を探す
       2. `_directed_arc` で、選んだ2マスの間の外周を取り出す
       3. `_count_perimeter` で、外周をすべて含む閉路があればそこで打ち切る
       4. 次のマスが首になる候補は除く
-   5. `_count_perimeter` と `_steps_to_perimeter` で、外周マスが多く、同じなら外周へ早く着く閉路を選ぶ
-   6. `_extend_open_pairs` で、連続する2マスの同じ方向が空いていればそこへ伸ばす。1箇所見つけるたびに先頭からやり直し、なくなるまで繰り返す
+   6. `_count_perimeter` と `_steps_to_perimeter` で、外周マスが多く、同じなら外周へ早く着く閉路を選ぶ
+   7. `_extend_open_pairs` で、連続する2マスの同じ方向が空いていればそこへ伸ばす。1箇所見つけるたびに先頭からやり直し、なくなるまで繰り返す
 5. 餌を避けた閉路と体長を、ゲームIDごとに保存する。餌ルートは空のまま
 
 `_is_perimeter` は、外周マスの数と、外周へ着くまでの手数を数えるときに使います。`_in_bounds` は、隣のマスが盤面内かを見るときに使います。
