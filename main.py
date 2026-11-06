@@ -379,6 +379,75 @@ def _cycle_blocked(
     return blocked
 
 
+def _is_open_cell(
+    cell: typing.Tuple[int, int],
+    on_route: typing.Set[typing.Tuple[int, int]],
+    food: typing.Set[typing.Tuple[int, int]],
+    width: int,
+    height: int,
+) -> bool:
+    """盤内で、餌でも現在の閉路でもないマスか。"""
+    x, y = cell
+    if not _in_bounds(x, y, width, height):
+        return False
+    return cell not in food and cell not in on_route
+
+
+def _extend_open_pair_once(
+    route: typing.Sequence[typing.Tuple[int, int]],
+    food: typing.Set[typing.Tuple[int, int]],
+    width: int,
+    height: int,
+    neck: typing.Optional[typing.Tuple[int, int]],
+) -> typing.Optional[typing.List[typing.Tuple[int, int]]]:
+    """連続する2マスの同じ方向にある空き2マスへ、閉路を1回だけ伸ばす。"""
+    n = len(route)
+    if n < 4:
+        return None
+    on_route = set(route)
+    # 上、下、左、右の順に見る。
+    for i in range(n):
+        start = route[i]
+        end = route[(i + 1) % n]
+        for dx, dy in ((0, 1), (0, -1), (-1, 0), (1, 0)):
+            side_start = (start[0] + dx, start[1] + dy)
+            side_end = (end[0] + dx, end[1] + dy)
+            if not _is_open_cell(side_start, on_route, food, width, height):
+                continue
+            if not _is_open_cell(side_end, on_route, food, width, height):
+                continue
+            if i + 1 == n:
+                extended = list(route) + [side_start, side_end]
+            else:
+                extended = (
+                    list(route[: i + 1]) + [side_start, side_end] + list(route[i + 1 :])
+                )
+            # 伸ばした直後の1手目が首だと、その場で後退する。
+            if neck is not None and extended[1] == neck:
+                continue
+            if _is_valid_cycle(extended):
+                return extended
+    return None
+
+
+def _extend_open_pairs(
+    cycle: typing.Sequence[typing.Tuple[int, int]],
+    food: typing.Set[typing.Tuple[int, int]],
+    width: int,
+    height: int,
+    neck: typing.Optional[typing.Tuple[int, int]],
+) -> typing.List[typing.Tuple[int, int]]:
+    """空き2マスへの伸ばしを、見つからなくなるまで先頭から繰り返す。"""
+    route = list(cycle)
+    # 1回で2マス増える。盤面のマス数を超えれば、それ以上は伸ばせない。
+    while len(route) + 2 <= width * height:
+        extended = _extend_open_pair_once(route, food, width, height, neck)
+        if extended is None:
+            return route
+        route = extended
+    return route
+
+
 def build_cycle(
     head: typing.Tuple[int, int],
     body: typing.Sequence[typing.Tuple[int, int]],
@@ -416,6 +485,7 @@ def build_cycle(
             len(cycle),
         ),
     )
+    best = _extend_open_pairs(best, food_set, width, height, neck)
     return [[x, y] for x, y in best]
 
 

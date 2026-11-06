@@ -70,6 +70,40 @@ def random_snake(width, height, rng):
     return snake
 
 
+def test_extend_open_pair():
+    # →→→→ / 埋空空埋 を、→↓→→ / 埋→↑埋 にする。
+    cycle = [
+        (0, 2),
+        (1, 2),
+        (2, 2),
+        (3, 2),
+        (3, 3),
+        (2, 3),
+        (1, 3),
+        (0, 3),
+    ]
+    food = {(0, 1), (3, 1), (0, 0), (1, 0), (2, 0), (3, 0)}
+    route = main._extend_open_pairs(cycle, food, 4, 4, None)
+    assert route == [
+        (0, 2),
+        (1, 2),
+        (1, 1),
+        (2, 1),
+        (2, 2),
+        (3, 2),
+        (3, 3),
+        (2, 3),
+        (1, 3),
+        (0, 3),
+    ]
+    # 伸ばせる組がなくなるまで繰り返す。空の 4x4 は全マスが閉路に入る。
+    filled = main.build_cycle((0, 0), [(0, 0), (0, 1)], [], 4, 4)
+    assert {(c[0], c[1]) for c in filled} == {
+        (x, y) for x in range(4) for y in range(4)
+    }
+    print("extend open pair ok")
+
+
 def test_fixed_cases():
     cases = [
         ((5, 5), [(5, 4), (5, 3)], []),
@@ -155,6 +189,7 @@ def test_recompute_timing():
 
 
 if __name__ == "__main__":
+    test_extend_open_pair()
     test_fixed_cases()
     test_random()
     test_recompute_timing()
