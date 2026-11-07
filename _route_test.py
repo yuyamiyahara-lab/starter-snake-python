@@ -311,6 +311,26 @@ def test_stacked_tail_avoids_body():
     print("stacked tail avoids body ok")
 
 
+def test_stacked_tail_does_not_step_directly_into_tail():
+    # 頭 (2,1) はしっぽ (1,1) の真横。空きは (2,0) にもある。
+    # 食べた直後の直行は、残ったしっぽに衝突する。
+    body = [
+        (2, 1),
+        (3, 1),
+        (3, 2),
+        (2, 2),
+        (1, 2),
+        (1, 1),
+        (1, 1),
+    ]
+    route = main.build_cycle((2, 1), body, [], 6, 6)
+    assert route is not None
+    assert route[0] == [2, 1]
+    assert route[1] != [1, 1]
+    assert route[-1] == [3, 1]
+    print("stacked tail does not step directly into tail ok")
+
+
 if __name__ == "__main__":
     test_head_to_tail_cycle()
     test_extend_open_pair()
@@ -321,4 +341,5 @@ if __name__ == "__main__":
     test_food_route_only_on_deadly_loop()
     test_direct_food_when_bump_misses()
     test_stacked_tail_avoids_body()
+    test_stacked_tail_does_not_step_directly_into_tail()
     print("all passed")

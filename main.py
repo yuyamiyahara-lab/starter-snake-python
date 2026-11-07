@@ -124,6 +124,7 @@ def _bfs_min_food(
     food: typing.Set[typing.Tuple[int, int]],
     width: int,
     height: int,
+    min_steps: int = 1,
 ) -> typing.Optional[typing.List[typing.Tuple[int, int]]]:
     """start から goal への路。空きを優先し、塞がっているときだけ餌を踏む。"""
     if start in blocked or goal in blocked:
@@ -146,6 +147,9 @@ def _bfs_min_food(
             return _reconstruct(prev, goal)
         for nxt in _neighbors(cur, width, height):
             if nxt in blocked or nxt in settled:
+                continue
+            # しっぽが重なっているターンは、最初の1手でしっぽへ入ると残った体に衝突する。
+            if min_steps > 1 and cur == start and nxt == goal:
                 continue
             # 空きはコスト0で列の先頭、餌はコスト1で列の末尾。
             step = 1 if nxt in food else 0
@@ -597,6 +601,7 @@ def _cycle_along_body(
     food: typing.Set[typing.Tuple[int, int]],
     width: int,
     height: int,
+    min_steps: int = 1,
 ) -> typing.Optional[typing.Tuple[typing.List[typing.Tuple[int, int]], int]]:
     """頭から空きを通ってしっぽへ行き、体を戻って閉じる閉路と、しっぽの位置。"""
     if len(body) < 3 or len(set(body)) != len(body):
@@ -605,7 +610,9 @@ def _cycle_along_body(
     tail = body[-1]
     # 首から、しっぽのひとつ前まで。頭としっぽは路の端点にする。
     blocked = set(body[1:-1])
-    path = _bfs_min_food(head, tail, blocked, food, width, height)
+    path = _bfs_min_food(head, tail, blocked, food, width, height, min_steps)
+    if path is not None and len(path) - 1 < min_steps:
+        return None
     if path is None:
         return None
     # しっぽの次は、体を頭の方へ戻る順。末尾が首になり、頭へ閉じる。
@@ -638,17 +645,25 @@ def build_cycle(
     height: int,
 ) -> typing.Optional[typing.List[typing.List[int]]]:
     """頭を始点とする単純閉路。体が3マス以上なら頭からしっぽまでを優先する。"""
-    logical = _logical_body(body)
+    raw = [(cell[0], cell[1]) for cell in body]
+    stacked = len(raw) >= 2 and raw[-1] == raw[-2]
+    logical = _logical_body(raw)
     neck = logical[1] if len(logical) > 1 else None
     food_set = set(food)
-    along_body = _cycle_along_body(logical, food_set, width, height)
+    # 重なったしっぽはこの1手では空きにならない。直行する路は使わない。
+    min_steps = 2 if stacked else 1
+    along_body = _cycle_along_body(logical, food_set, width, height, min_steps)
     if along_body is not None:
         cycle, tail_index = along_body
         # 伸ばすのは頭からしっぽの手前まで。しっぽから首までは体の並びを保つ。
         cycle = _extend_open_pairs(
             cycle, food_set, width, height, neck, tail_index
         )
-        return [[x, y] for x, y in cycle]
+        if not (stacked and tuple(cycle[1]) == logical[-1]):
+            if stacked:
+                print("ROUTE: しっぽが重なっているため、しっぽへ直行しない")
+            return [[x, y] for x, y in cycle]
+        print("ROUTE: しっぽが重なっているため、しっぽへ直行する閉路は捨てる")
 
     blocked = _cycle_blocked(width, height, food_set)
     if head in blocked:
@@ -668,6 +683,12 @@ def build_cycle(
     if not candidates:
         print("ROUTE: 頭を外周閉路へ接続できなかった")
         return None
+    if stacked:
+        tail = logical[-1]
+        candidates = [cycle for cycle in candidates if tuple(cycle[1]) != tail]
+        if not candidates:
+            print("ROUTE: しっぽが重なっているため、入れる閉路がない")
+            return None
 
     best = max(
         candidates,
@@ -809,6 +830,10 @@ def _fallback_move(game_state: typing.Dict) -> str:
     head, neck = _head_and_neck(game_state)
     width = game_state["board"]["width"]
     height = game_state["board"]["height"]
+    body = [(part["x"], part["y"]) for part in game_state["you"]["body"]]
+    stacked = len(body) >= 2 and body[-1] == body[-2]
+    # 重なったしっぽはこの手ではどかない。それ以外の体も入れない。
+    fatal = set(body) if stacked else set(body[:-1])
     food = {(f["x"], f["y"]) for f in game_state["board"]["food"]}
     avoiding_food = []
     allowing_food = []
@@ -821,7 +846,7 @@ def _fallback_move(game_state: typing.Dict) -> str:
         nxt = (head[0] + dx, head[1] + dy)
         if not _in_bounds(nxt[0], nxt[1], width, height):
             continue
-        if neck is not None and nxt == neck:
+        if nxt in fatal or (neck is not None and nxt == neck):
             continue
         allowing_food.append(name)
         if nxt not in food:
