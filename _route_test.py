@@ -255,24 +255,26 @@ def test_food_route_only_on_deadly_loop():
         "food_route": None,
         "snake_length": len(snake),
     }
-    # 一周が10手。体力100なら餌へ寄らない。
+    # 一周が10手。体力が長さと違うあいだは既存ルートのまま。
     main.move(game_state("gf", 0, snake, food, width=4, height=3, health=100))
+    assert main._routes["gf"]["food_route"] is None
+    main.move(game_state("gf", 1, snake, food, width=4, height=3, health=9))
     assert main._routes["gf"]["food_route"] is None
     assert main._routes["gf"]["route"] == cycle
 
-    # 体力5ならこの周回で餓死する。餌を挟んだルートへ移る。
-    main.move(game_state("gf", 1, snake, food, width=4, height=3, health=5))
+    # 体力がルートの長さと一致したとき、頭から戻って餌を挟む。
+    main.move(game_state("gf", 2, snake, food, width=4, height=3, health=10))
     food_route = main._routes["gf"]["food_route"]
     assert [2, 0] in food_route
     assert [3, 0] in food_route
     assert food_route[0] == [0, 1]
     # 一度移ったら、作り直すまでそのルートを保持する。
-    main.move(game_state("gf", 2, snake, food, width=4, height=3, health=4))
+    main.move(game_state("gf", 3, snake, food, width=4, height=3, health=9))
     assert main._routes["gf"]["food_route"] == food_route
     print("food route only on deadly loop ok")
 
 
-def test_direct_food_when_bump_misses():
+def test_lone_food_is_not_a_direct_path():
     main._routes.clear()
     # 外周8マスの閉路。中央の餌は2マスの膨らみでは入れない。
     cycle = [
@@ -293,11 +295,9 @@ def test_direct_food_when_bump_misses():
         "snake_length": len(snake),
     }
     main.move(game_state("hole", 0, snake, food, width=3, height=3, health=8))
-    food_route = main._routes["hole"]["food_route"]
-    assert [1, 1] in food_route
-    assert food_route[0] == [0, 0]
-    assert main._next_move_on_route(food_route, (0, 0)) == "right"
-    print("direct food when bump misses ok")
+    assert main._routes["hole"]["food_route"] is None
+    assert main._routes["hole"]["route"] == cycle
+    print("lone food is not a direct path ok")
 
 
 def test_stacked_tail_avoids_body():
@@ -339,7 +339,7 @@ if __name__ == "__main__":
     test_random()
     test_recompute_timing()
     test_food_route_only_on_deadly_loop()
-    test_direct_food_when_bump_misses()
+    test_lone_food_is_not_a_direct_path()
     test_stacked_tail_avoids_body()
     test_stacked_tail_does_not_step_directly_into_tail()
     print("all passed")

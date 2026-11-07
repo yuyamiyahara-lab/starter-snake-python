@@ -732,47 +732,43 @@ def _store_route(game_state: typing.Dict, reason: str) -> None:
     }
 
 
-def _reaches_food_in_time(
-    route: typing.Sequence[typing.Sequence[int]],
+def _extend_backward_from_head(
+    route: typing.Sequence[typing.Tuple[int, int]],
     food: typing.Set[typing.Tuple[int, int]],
-    health: int,
-) -> bool:
-    """体力が尽きるまでに、ルート上の餌へ着くか。"""
-    n = len(route)
-    if n == 0 or health <= 0:
-        return False
-    for step in range(1, min(health, n) + 1):
-        cell = route[step % n]
-        if (cell[0], cell[1]) in food:
-            return True
-    return False
-
-
-def _nearest_food_path(
-    game_state: typing.Dict,
-    food: typing.Set[typing.Tuple[int, int]],
-    health: int,
-) -> typing.Optional[typing.List[typing.List[int]]]:
-    """体を避け、体力以内で届く最も近い餌までの路。"""
-    body = [(part["x"], part["y"]) for part in game_state["you"]["body"]]
-    if not body or health <= 0:
-        return None
-    head = body[0]
-    blocked = set(body[1:])
-    width = game_state["board"]["width"]
-    height = game_state["board"]["height"]
-    best: typing.Optional[typing.List[typing.Tuple[int, int]]] = None
-    for target in sorted(food):
-        path = _bfs(head, target, blocked, set(), width, height)
-        if path is None:
-            continue
-        if len(path) - 1 > health or len(path) < 2:
-            continue
-        if best is None or len(path) < len(best):
-            best = path
-    if best is None:
-        return None
-    return [[x, y] for x, y in best]
+    width: int,
+    height: int,
+    neck: typing.Optional[typing.Tuple[int, int]],
+) -> typing.List[typing.Tuple[int, int]]:
+    """頭の手前からルートを1辺ずつ戻り、同じ側の空き2マスへ1回だけ膨らませる。"""
+    extended = list(route)
+    # 頭へ入る辺から、頭が出る辺まで戻る。足した辺はもう捜さない。
+    index = len(extended) - 1
+    while index >= 0:
+        on_route = set(extended)
+        start = extended[index]
+        end = extended[(index + 1) % len(extended)]
+        for dx, dy in ((0, 1), (0, -1), (-1, 0), (1, 0)):
+            side_start = (start[0] + dx, start[1] + dy)
+            side_end = (end[0] + dx, end[1] + dy)
+            if side_start in on_route or side_end in on_route:
+                continue
+            if not _in_bounds(side_start[0], side_start[1], width, height):
+                continue
+            if not _in_bounds(side_end[0], side_end[1], width, height):
+                continue
+            if index + 1 == len(extended):
+                candidate = extended + [side_start, side_end]
+            else:
+                candidate = (
+                    extended[: index + 1] + [side_start, side_end] + extended[index + 1 :]
+                )
+            if neck is not None and candidate[1] == neck:
+                continue
+            if _is_valid_cycle(candidate):
+                extended = candidate
+                break
+        index -= 1
+    return extended
 
 
 def _food_route_for_deadly_loop(
@@ -781,10 +777,9 @@ def _food_route_for_deadly_loop(
     head: typing.Tuple[int, int],
     neck: typing.Optional[typing.Tuple[int, int]],
 ) -> typing.Optional[typing.List[typing.List[int]]]:
-    """今の周回を生き延びられないとき、頭を先頭にした餌ルートを返す。"""
+    """体力がルートの長さと一致したとき、既存ルートを頭から戻って膨らませる。"""
     health = game_state["you"].get("health")
-    # あと一周する手数が体力以下なら、この周回の途中で餓死する。
-    if health is None or not route or health > len(route):
+    if health is None or not route or health != len(route):
         return None
     cells = [(cell[0], cell[1]) for cell in route]
     try:
@@ -795,24 +790,13 @@ def _food_route_for_deadly_loop(
     width = game_state["board"]["width"]
     height = game_state["board"]["height"]
     food = {(item["x"], item["y"]) for item in game_state["board"]["food"]}
-    extended = _extend_open_pairs_from_exhaustion(
-        rotated, food, health, width, height, neck
-    )
-    if _reaches_food_in_time(extended, food, health):
-        print(
-            f"ROUTE: 周回を生き延びられないため餌ルートへ移る health={health} cells={len(extended)}"
-        )
-        return extended
-    direct = _nearest_food_path(game_state, food, health)
-    if direct is not None:
-        print(
-            f"ROUTE: 2マスでは餌に届かないため近い餌へ向かう health={health} steps={len(direct) - 1}"
-        )
-        return direct
+    extended = _extend_backward_from_head(rotated, food, width, height, neck)
+    if extended == rotated:
+        return None
     print(
-        f"ROUTE: 周回を生き延びられないが餌へ届かない health={health} cells={len(extended)}"
+        f"ROUTE: 体力がルートの長さと一致したため既存ルートを膨らませる health={health} cells={len(extended)}"
     )
-    return extended
+    return [[x, y] for x, y in extended]
 
 
 def _next_move_on_route(
