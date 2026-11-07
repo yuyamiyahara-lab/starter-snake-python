@@ -255,15 +255,15 @@ def test_food_route_only_on_deadly_loop():
         "food_route": None,
         "snake_length": len(snake),
     }
-    # 一周が10手。体力が長さと違うあいだは既存ルートのまま。
+    # 一周が10手。体力が長さ+1と違うあいだは既存ルートのまま。
     main.move(game_state("gf", 0, snake, food, width=4, height=3, health=100))
     assert main._routes["gf"]["food_route"] is None
-    main.move(game_state("gf", 1, snake, food, width=4, height=3, health=9))
+    main.move(game_state("gf", 1, snake, food, width=4, height=3, health=10))
     assert main._routes["gf"]["food_route"] is None
     assert main._routes["gf"]["route"] == cycle
 
-    # 体力がルートの長さと一致したとき、頭から戻って餌を挟む。
-    main.move(game_state("gf", 2, snake, food, width=4, height=3, health=10))
+    # 体力がルートの長さ+1と一致したとき、頭から戻って餌を挟む。
+    main.move(game_state("gf", 2, snake, food, width=4, height=3, health=11))
     food_route = main._routes["gf"]["food_route"]
     assert [2, 0] in food_route
     assert [3, 0] in food_route
@@ -294,7 +294,7 @@ def test_lone_food_is_not_a_direct_path():
         "food_route": None,
         "snake_length": len(snake),
     }
-    main.move(game_state("hole", 0, snake, food, width=3, height=3, health=8))
+    main.move(game_state("hole", 0, snake, food, width=3, height=3, health=9))
     assert main._routes["hole"]["food_route"] is None
     assert main._routes["hole"]["route"] == cycle
     print("lone food is not a direct path ok")

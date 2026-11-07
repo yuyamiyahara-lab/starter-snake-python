@@ -777,9 +777,9 @@ def _food_route_for_deadly_loop(
     head: typing.Tuple[int, int],
     neck: typing.Optional[typing.Tuple[int, int]],
 ) -> typing.Optional[typing.List[typing.List[int]]]:
-    """体力がルートの長さと一致したとき、既存ルートを頭から戻って膨らませる。"""
+    """体力がルートの長さに1を足した値と一致したとき、既存ルートを頭から戻って膨らませる。"""
     health = game_state["you"].get("health")
-    if health is None or not route or health != len(route):
+    if health is None or not route or health != len(route) + 1:
         return None
     cells = [(cell[0], cell[1]) for cell in route]
     try:
@@ -794,7 +794,7 @@ def _food_route_for_deadly_loop(
     if extended == rotated:
         return None
     print(
-        f"ROUTE: 体力がルートの長さと一致したため既存ルートを膨らませる health={health} cells={len(extended)}"
+        f"ROUTE: 体力がルートの長さに1を足した値と一致するため既存ルートを膨らませる health={health} cells={len(extended)}"
     )
     return [[x, y] for x, y in extended]
 
