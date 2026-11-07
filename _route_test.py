@@ -300,6 +300,31 @@ def test_lone_food_is_not_a_direct_path():
     print("lone food is not a direct path ok")
 
 
+def test_food_bulge_stops_when_food_is_included():
+    # 頭 (0,0)。戻ると先に (1,2) と (0,2) がある。ここが餌なら、奥の (2,2) は足さない。
+    route = [(0, 0), (1, 0), (1, 1), (0, 1)]
+    with_food = main._extend_backward_from_head(route, {(1, 2)}, 4, 4, None)
+    assert (1, 2) in with_food
+    assert (0, 2) in with_food
+    assert (2, 2) not in with_food
+    assert (2, 1) not in with_food
+
+    # (1,2) が空きなら、その辺を足したあと新しい辺から (2,2) の餌へ入って終える。
+    opened = main._extend_backward_from_head(route, {(2, 2)}, 4, 4, None)
+    assert (1, 2) in opened
+    assert (0, 2) in opened
+    assert (2, 2) in opened
+    assert (2, 1) in opened
+    assert (3, 0) not in opened
+    assert (2, 0) not in opened
+
+    # 閉路にすでに餌があるときは、膨らませない。
+    already = [(0, 0), (1, 0), (1, 1), (0, 1)]
+    kept = main._extend_backward_from_head(already, {(1, 0)}, 4, 4, None)
+    assert kept == already
+    print("food bulge stops when food is included ok")
+
+
 def test_stacked_tail_avoids_body():
     # 食べた次のターンは、しっぽの座標が末尾に2回入る。
     body = [(1, 2), (1, 1), (1, 0), (0, 0), (0, 0)]
@@ -340,6 +365,7 @@ if __name__ == "__main__":
     test_recompute_timing()
     test_food_route_only_on_deadly_loop()
     test_lone_food_is_not_a_direct_path()
+    test_food_bulge_stops_when_food_is_included()
     test_stacked_tail_avoids_body()
     test_stacked_tail_does_not_step_directly_into_tail()
     print("all passed")

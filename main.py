@@ -739,35 +739,59 @@ def _extend_backward_from_head(
     height: int,
     neck: typing.Optional[typing.Tuple[int, int]],
 ) -> typing.List[typing.Tuple[int, int]]:
-    """頭の手前からルートを1辺ずつ戻り、同じ側の空き2マスへ1回だけ膨らませる。"""
+    """頭の手前から戻り、餌を含む2マスを足した時点で止めて膨らませる。"""
     extended = list(route)
-    # 頭へ入る辺から、頭が出る辺まで戻る。足した辺はもう捜さない。
-    index = len(extended) - 1
-    while index >= 0:
+    # すでに餌が載っている閉路は、回り道も追加の餌も足さない。
+    if any(cell in food for cell in extended):
+        return extended
+    # 1回で2マス増える。盤面を超えたら、それ以上は足せない。
+    while len(extended) + 2 <= width * height:
         on_route = set(extended)
-        start = extended[index]
-        end = extended[(index + 1) % len(extended)]
-        for dx, dy in ((0, 1), (0, -1), (-1, 0), (1, 0)):
-            side_start = (start[0] + dx, start[1] + dy)
-            side_end = (end[0] + dx, end[1] + dy)
-            if side_start in on_route or side_end in on_route:
-                continue
-            if not _in_bounds(side_start[0], side_start[1], width, height):
-                continue
-            if not _in_bounds(side_end[0], side_end[1], width, height):
-                continue
-            if index + 1 == len(extended):
-                candidate = extended + [side_start, side_end]
-            else:
-                candidate = (
-                    extended[: index + 1] + [side_start, side_end] + extended[index + 1 :]
-                )
-            if neck is not None and candidate[1] == neck:
-                continue
-            if _is_valid_cycle(candidate):
-                extended = candidate
+        food_bulge: typing.Optional[typing.List[typing.Tuple[int, int]]] = None
+        empty_bulge: typing.Optional[typing.List[typing.Tuple[int, int]]] = None
+        # 頭へ入る辺から戻る。足したあとの辺も、次の周回で見る。
+        for index in range(len(extended) - 1, -1, -1):
+            start = extended[index]
+            end = extended[(index + 1) % len(extended)]
+            edge_food: typing.Optional[typing.List[typing.Tuple[int, int]]] = None
+            edge_empty: typing.Optional[typing.List[typing.Tuple[int, int]]] = None
+            for dx, dy in ((0, 1), (0, -1), (-1, 0), (1, 0)):
+                side_start = (start[0] + dx, start[1] + dy)
+                side_end = (end[0] + dx, end[1] + dy)
+                if side_start in on_route or side_end in on_route:
+                    continue
+                if not _in_bounds(side_start[0], side_start[1], width, height):
+                    continue
+                if not _in_bounds(side_end[0], side_end[1], width, height):
+                    continue
+                if index + 1 == len(extended):
+                    candidate = extended + [side_start, side_end]
+                else:
+                    candidate = (
+                        extended[: index + 1]
+                        + [side_start, side_end]
+                        + extended[index + 1 :]
+                    )
+                if neck is not None and candidate[1] == neck:
+                    continue
+                if not _is_valid_cycle(candidate):
+                    continue
+                if side_start in food or side_end in food:
+                    edge_food = candidate
+                    break
+                if edge_empty is None:
+                    edge_empty = candidate
+            if edge_food is not None:
+                food_bulge = edge_food
                 break
-        index -= 1
+            if empty_bulge is None and edge_empty is not None:
+                empty_bulge = edge_empty
+        # いまの辺で餌へ届くなら、そこで終える。空きだけを先に足さない。
+        if food_bulge is not None:
+            return food_bulge
+        if empty_bulge is None:
+            return extended
+        extended = empty_bulge
     return extended
 
 
