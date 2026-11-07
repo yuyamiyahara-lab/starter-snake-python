@@ -274,7 +274,7 @@ def test_food_route_only_on_deadly_loop():
     print("food route only on deadly loop ok")
 
 
-def test_lone_food_is_not_a_direct_path():
+def test_lone_food_uses_nearest_path():
     main._routes.clear()
     # 外周8マスの閉路。中央の餌は2マスの膨らみでは入れない。
     cycle = [
@@ -295,9 +295,13 @@ def test_lone_food_is_not_a_direct_path():
         "snake_length": len(snake),
     }
     main.move(game_state("hole", 0, snake, food, width=3, height=3, health=9))
-    assert main._routes["hole"]["food_route"] is None
+    food_route = main._routes["hole"]["food_route"]
+    assert food_route[0] == [0, 0]
+    assert food_route[-1] == [1, 1]
+    assert [1, 1] in food_route
+    assert main._next_move_on_route(food_route, (0, 0)) == "right"
     assert main._routes["hole"]["route"] == cycle
-    print("lone food is not a direct path ok")
+    print("lone food uses nearest path ok")
 
 
 def test_food_bulge_stops_when_food_is_included():
@@ -364,7 +368,7 @@ if __name__ == "__main__":
     test_random()
     test_recompute_timing()
     test_food_route_only_on_deadly_loop()
-    test_lone_food_is_not_a_direct_path()
+    test_lone_food_uses_nearest_path()
     test_food_bulge_stops_when_food_is_included()
     test_stacked_tail_avoids_body()
     test_stacked_tail_does_not_step_directly_into_tail()

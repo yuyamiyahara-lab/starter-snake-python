@@ -795,6 +795,31 @@ def _extend_backward_from_head(
     return extended
 
 
+def _nearest_food_path(
+    game_state: typing.Dict,
+    food: typing.Set[typing.Tuple[int, int]],
+    health: int,
+) -> typing.Optional[typing.List[typing.List[int]]]:
+    """体を避け、体力以内で届く最も近い餌までの路。途中の別の餌は踏まない。"""
+    body = [(part["x"], part["y"]) for part in game_state["you"]["body"]]
+    if len(body) < 1 or health <= 0 or not food:
+        return None
+    head = body[0]
+    blocked = set(body[1:])
+    width = game_state["board"]["width"]
+    height = game_state["board"]["height"]
+    best: typing.Optional[typing.List[typing.Tuple[int, int]]] = None
+    for target in sorted(food):
+        path = _bfs(head, target, blocked, food - {target}, width, height)
+        if path is None or len(path) < 2 or len(path) - 1 > health:
+            continue
+        if best is None or len(path) < len(best):
+            best = path
+    if best is None:
+        return None
+    return [[x, y] for x, y in best]
+
+
 def _food_route_for_deadly_loop(
     game_state: typing.Dict,
     route: typing.Sequence[typing.Sequence[int]],
@@ -815,12 +840,21 @@ def _food_route_for_deadly_loop(
     height = game_state["board"]["height"]
     food = {(item["x"], item["y"]) for item in game_state["board"]["food"]}
     extended = _extend_backward_from_head(rotated, food, width, height, neck)
-    if extended == rotated:
+    if any(cell in food for cell in extended) and extended != rotated:
+        print(
+            f"ROUTE: 体力がルートの長さに1を足した値と一致するため既存ルートを膨らませる health={health} cells={len(extended)}"
+        )
+        return [[x, y] for x, y in extended]
+    # 閉路にすでに餌があるときは、その閉路のままにする。
+    if any(cell in food for cell in rotated):
+        return None
+    direct = _nearest_food_path(game_state, food, health)
+    if direct is None:
         return None
     print(
-        f"ROUTE: 体力がルートの長さに1を足した値と一致するため既存ルートを膨らませる health={health} cells={len(extended)}"
+        f"ROUTE: 2マスでは餌に届かないため近い餌へ向かう health={health} steps={len(direct) - 1}"
     )
-    return [[x, y] for x, y in extended]
+    return direct
 
 
 def _next_move_on_route(
