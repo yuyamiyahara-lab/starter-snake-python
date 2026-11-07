@@ -272,6 +272,34 @@ def test_food_route_only_on_deadly_loop():
     print("food route only on deadly loop ok")
 
 
+def test_direct_food_when_bump_misses():
+    main._routes.clear()
+    # 外周8マスの閉路。中央の餌は2マスの膨らみでは入れない。
+    cycle = [
+        [0, 0],
+        [1, 0],
+        [2, 0],
+        [2, 1],
+        [2, 2],
+        [1, 2],
+        [0, 2],
+        [0, 1],
+    ]
+    snake = [(0, 0), (0, 1)]
+    food = [(1, 1)]
+    main._routes["hole"] = {
+        "route": [list(cell) for cell in cycle],
+        "food_route": None,
+        "snake_length": len(snake),
+    }
+    main.move(game_state("hole", 0, snake, food, width=3, height=3, health=8))
+    food_route = main._routes["hole"]["food_route"]
+    assert [1, 1] in food_route
+    assert food_route[0] == [0, 0]
+    assert main._next_move_on_route(food_route, (0, 0)) == "right"
+    print("direct food when bump misses ok")
+
+
 if __name__ == "__main__":
     test_head_to_tail_cycle()
     test_extend_open_pair()
@@ -280,4 +308,5 @@ if __name__ == "__main__":
     test_random()
     test_recompute_timing()
     test_food_route_only_on_deadly_loop()
+    test_direct_food_when_bump_misses()
     print("all passed")

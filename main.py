@@ -700,6 +700,49 @@ def _store_route(game_state: typing.Dict, reason: str) -> None:
     }
 
 
+def _reaches_food_in_time(
+    route: typing.Sequence[typing.Sequence[int]],
+    food: typing.Set[typing.Tuple[int, int]],
+    health: int,
+) -> bool:
+    """体力が尽きるまでに、ルート上の餌へ着くか。"""
+    n = len(route)
+    if n == 0 or health <= 0:
+        return False
+    for step in range(1, min(health, n) + 1):
+        cell = route[step % n]
+        if (cell[0], cell[1]) in food:
+            return True
+    return False
+
+
+def _nearest_food_path(
+    game_state: typing.Dict,
+    food: typing.Set[typing.Tuple[int, int]],
+    health: int,
+) -> typing.Optional[typing.List[typing.List[int]]]:
+    """体を避け、体力以内で届く最も近い餌までの路。"""
+    body = [(part["x"], part["y"]) for part in game_state["you"]["body"]]
+    if not body or health <= 0:
+        return None
+    head = body[0]
+    blocked = set(body[1:])
+    width = game_state["board"]["width"]
+    height = game_state["board"]["height"]
+    best: typing.Optional[typing.List[typing.Tuple[int, int]]] = None
+    for target in sorted(food):
+        path = _bfs(head, target, blocked, set(), width, height)
+        if path is None:
+            continue
+        if len(path) - 1 > health or len(path) < 2:
+            continue
+        if best is None or len(path) < len(best):
+            best = path
+    if best is None:
+        return None
+    return [[x, y] for x, y in best]
+
+
 def _food_route_for_deadly_loop(
     game_state: typing.Dict,
     route: typing.Sequence[typing.Sequence[int]],
@@ -723,8 +766,19 @@ def _food_route_for_deadly_loop(
     extended = _extend_open_pairs_from_exhaustion(
         rotated, food, health, width, height, neck
     )
+    if _reaches_food_in_time(extended, food, health):
+        print(
+            f"ROUTE: 周回を生き延びられないため餌ルートへ移る health={health} cells={len(extended)}"
+        )
+        return extended
+    direct = _nearest_food_path(game_state, food, health)
+    if direct is not None:
+        print(
+            f"ROUTE: 2マスでは餌に届かないため近い餌へ向かう health={health} steps={len(direct) - 1}"
+        )
+        return direct
     print(
-        f"ROUTE: 周回を生き延びられないため餌ルートへ移る health={health} cells={len(extended)}"
+        f"ROUTE: 周回を生き延びられないが餌へ届かない health={health} cells={len(extended)}"
     )
     return extended
 
