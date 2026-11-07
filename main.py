@@ -620,6 +620,16 @@ def _cycle_along_body(
     return cycle, len(path) - 1
 
 
+def _logical_body(
+    body: typing.Sequence[typing.Tuple[int, int]],
+) -> typing.List[typing.Tuple[int, int]]:
+    """食べた次のターンに重なるしっぽを、1マスにまとめる。"""
+    cells = [(cell[0], cell[1]) for cell in body]
+    while len(cells) >= 2 and cells[-1] == cells[-2]:
+        cells.pop()
+    return cells
+
+
 def build_cycle(
     head: typing.Tuple[int, int],
     body: typing.Sequence[typing.Tuple[int, int]],
@@ -628,9 +638,10 @@ def build_cycle(
     height: int,
 ) -> typing.Optional[typing.List[typing.List[int]]]:
     """頭を始点とする単純閉路。体が3マス以上なら頭からしっぽまでを優先する。"""
-    neck = body[1] if len(body) > 1 else None
+    logical = _logical_body(body)
+    neck = logical[1] if len(logical) > 1 else None
     food_set = set(food)
-    along_body = _cycle_along_body(list(body), food_set, width, height)
+    along_body = _cycle_along_body(logical, food_set, width, height)
     if along_body is not None:
         cycle, tail_index = along_body
         # 伸ばすのは頭からしっぽの手前まで。しっぽから首までは体の並びを保つ。

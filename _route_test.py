@@ -300,6 +300,17 @@ def test_direct_food_when_bump_misses():
     print("direct food when bump misses ok")
 
 
+def test_stacked_tail_avoids_body():
+    # 食べた次のターンは、しっぽの座標が末尾に2回入る。
+    body = [(1, 2), (1, 1), (1, 0), (0, 0), (0, 0)]
+    route = main.build_cycle((1, 2), body, [], 6, 6)
+    cells = [(cell[0], cell[1]) for cell in route]
+    assert cells[0] == (1, 2)
+    assert cells[-1] == (1, 1)
+    assert cells[1] not in {(1, 1), (1, 0), (0, 0)}
+    print("stacked tail avoids body ok")
+
+
 if __name__ == "__main__":
     test_head_to_tail_cycle()
     test_extend_open_pair()
@@ -309,4 +320,5 @@ if __name__ == "__main__":
     test_recompute_timing()
     test_food_route_only_on_deadly_loop()
     test_direct_food_when_bump_misses()
+    test_stacked_tail_avoids_body()
     print("all passed")
