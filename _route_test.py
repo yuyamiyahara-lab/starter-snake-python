@@ -112,11 +112,12 @@ def test_extend_open_pair():
         (1, 3),
         (0, 3),
     ]
-    # 伸ばせる組がなくなるまで繰り返す。空の 4x4 は全マスが閉路に入る。
-    filled = main.build_cycle((0, 0), [(0, 0), (0, 1)], [], 4, 4)
-    assert {(c[0], c[1]) for c in filled} == {
-        (x, y) for x in range(4) for y in range(4)
-    }
+    # 体が2マスでは頭からしっぽの閉路を作らない。
+    assert main.build_cycle((0, 0), [(0, 0), (0, 1)], [], 4, 4) is None
+    route = main.build_cycle((0, 0), [(0, 0), (0, 1), (0, 2)], [], 4, 4)
+    assert route[0] == [0, 0]
+    assert route[-1] == [0, 1]
+    assert main._is_valid_cycle([(c[0], c[1]) for c in route])
     print("extend open pair ok")
 
 
@@ -206,26 +207,31 @@ def test_recompute_timing():
     food = [(0, 0), (10, 3)]
     state = game_state("g1", 0, snake, food)
     main.start(state)
+    assert "g1" not in main._routes
+    # 1手目はルートを作らず、餌を避けて進む。
+    move = main.move(state)
+    assert move["move"] in {"up", "down", "left", "right"}
+    assert "g1" not in main._routes
+
+    # 2手目で頭からしっぽの閉路を保存する。
+    state = game_state("g1", 1, snake, food)
+    main.move(state)
     route_at_start = [tuple(c) for c in main._routes["g1"]["route"]]
     assert route_at_start[0] == (5, 5)
 
     # 餌を取っていないターンは同じ配列を使い続ける。
-    for turn in range(1, 5):
-        move = main.move(state)
+    for turn in range(2, 5):
+        move = main.move(game_state("g1", turn, snake, food))
         assert move["move"] in {"up", "down", "left", "right"}
-        state = game_state("g1", turn, snake, food)
-        # 頭は動かさず同じ状態で呼ぶと、長さが変わらなければ再計算しない。
-        # ただし頭がルート上にないと退避するので、ルート先頭のままにする。
     assert [tuple(c) for c in main._routes["g1"]["route"]] == route_at_start
 
     # 体長が増えた次のターンだけ作り直す。
     grown = [(4, 5), (5, 5), (5, 4), (5, 3)]
-    state = game_state("g2", 0, snake, food)
-    main.start(state)
-    before = main._routes["g2"]["route"]
     main.move(game_state("g2", 1, snake, food))
+    before = main._routes["g2"]["route"]
+    main.move(game_state("g2", 2, snake, food))
     assert main._routes["g2"]["route"] == before
-    main.move(game_state("g2", 2, grown, [(10, 3)]))
+    main.move(game_state("g2", 3, grown, [(10, 3)]))
     after = main._routes["g2"]["route"]
     assert after[0] == [4, 5]
     assert after != before
