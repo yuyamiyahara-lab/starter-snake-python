@@ -28,7 +28,9 @@ def assert_cycle(route, head, body, food, width, height):
 
 def simulate(width, height, snake, food, steps=300):
     head = snake[0]
-    route = main.build_cycle(head, snake, food, width, height)
+    built = main.build_cycle(head, snake, food, width, height)
+    assert built, "閉路が空"
+    route, _hits_food = built
     assert_cycle(route, head, snake, food, width, height)
     body = list(snake)
     for step in range(steps):
@@ -63,13 +65,15 @@ def random_snake(width, height, rng):
 def test_head_to_tail_cycle():
     body = [(2, 2), (2, 1), (2, 0)]
     # 空きの道があるので、離れた餌は踏まない。
-    cycle, tail_index = main._cycle_along_body(body, {(0, 0)}, 5, 5)
+    cycle, tail_index, hits_food = main._cycle_along_body(body, {(0, 0)}, 5, 5)
     assert cycle[0] == (2, 2)
     assert cycle[tail_index] == (2, 0)
     assert cycle[-1] == (2, 1)
     assert (0, 0) not in cycle
-    route = main.build_cycle((2, 2), body, [(0, 0)], 5, 5)
+    assert hits_food is False
+    route, hits_food = main.build_cycle((2, 2), body, [(0, 0)], 5, 5)
     assert [0, 0] not in route
+    assert hits_food is False
 
     # 頭の周囲が餌だけなので、塞いでいる餌を通る。
     blocked_body = [(0, 1), (0, 0), (1, 0)]
@@ -79,8 +83,9 @@ def test_head_to_tail_cycle():
         for y in range(3)
         if (x, y) not in blocked_body
     }
-    forced, forced_tail = main._cycle_along_body(blocked_body, foods, 3, 3)
+    forced, forced_tail, hits_food = main._cycle_along_body(blocked_body, foods, 3, 3)
     assert forced[forced_tail] == (1, 0)
+    assert hits_food is True
     assert any(cell in foods for cell in forced[: forced_tail + 1])
     assert main._is_valid_cycle(forced)
     print("head to tail cycle ok")
@@ -114,7 +119,7 @@ def test_extend_open_pair():
     ]
     # 体が2マスでは頭からしっぽの閉路を作らない。
     assert main.build_cycle((0, 0), [(0, 0), (0, 1)], [], 4, 4) is None
-    route = main.build_cycle((0, 0), [(0, 0), (0, 1), (0, 2)], [], 4, 4)
+    route, _hits_food = main.build_cycle((0, 0), [(0, 0), (0, 1), (0, 2)], [], 4, 4)
     assert route[0] == [0, 0]
     assert route[-1] == [0, 1]
     assert main._is_valid_cycle([(c[0], c[1]) for c in route])
@@ -235,9 +240,36 @@ def test_recompute_timing():
     after = main._routes["g2"]["route"]
     assert after[0] == [4, 5]
     assert after != before
+    assert main._routes["g2"]["avoid_food_retry"] is main._routes["g2"]["hits_food"]
     main.end(game_state("g2", 3, grown, [(10, 3)]))
     assert "g2" not in main._routes
     print("recompute timing ok")
+
+
+def test_retry_route_until_it_avoids_food():
+    main._routes.clear()
+    # 食べる前の閉路。次の手で体長が増える。
+    main._routes["eat"] = {
+        "route": [[1, 1], [1, 0], [2, 0], [2, 1]],
+        "food_route": None,
+        "snake_length": 3,
+        "avoid_food_retry": False,
+    }
+    # 頭 (0,0) の出口は餌 (0,1) だけ。閉路はその餌を通る。
+    boxed = [(0, 0), (1, 0), (2, 0), (2, 1)]
+    main.move(game_state("eat", 5, boxed, [(0, 1)], width=6, height=6))
+    assert main._routes["eat"]["avoid_food_retry"] is True
+    assert [0, 1] in main._routes["eat"]["route"]
+
+    # 体長はそのまま。印があるので作り直し、離れた餌を通らない閉路で印を消す。
+    opened = [(1, 2), (1, 1), (1, 0), (2, 0)]
+    main.move(game_state("eat", 6, opened, [(5, 5)], width=6, height=6))
+    assert main._routes["eat"]["avoid_food_retry"] is False
+    assert [5, 5] not in main._routes["eat"]["route"]
+    kept = [list(cell) for cell in main._routes["eat"]["route"]]
+    main.move(game_state("eat", 7, opened, [(5, 5)], width=6, height=6))
+    assert main._routes["eat"]["route"] == kept
+    print("retry route until it avoids food ok")
 
 
 def test_food_route_only_on_deadly_loop():
@@ -338,7 +370,7 @@ def test_food_bulge_stops_when_food_is_included():
 def test_stacked_tail_avoids_body():
     # 食べた次のターンは、しっぽの座標が末尾に2回入る。
     body = [(1, 2), (1, 1), (1, 0), (0, 0), (0, 0)]
-    route = main.build_cycle((1, 2), body, [], 6, 6)
+    route, _hits_food = main.build_cycle((1, 2), body, [], 6, 6)
     cells = [(cell[0], cell[1]) for cell in route]
     assert cells[0] == (1, 2)
     assert cells[-1] == (1, 1)
@@ -358,7 +390,7 @@ def test_stacked_tail_does_not_step_directly_into_tail():
         (1, 1),
         (1, 1),
     ]
-    route = main.build_cycle((2, 1), body, [], 6, 6)
+    route, _hits_food = main.build_cycle((2, 1), body, [], 6, 6)
     assert route is not None
     assert route[0] == [2, 1]
     assert route[1] != [1, 1]
@@ -373,6 +405,7 @@ if __name__ == "__main__":
     test_fixed_cases()
     test_random()
     test_recompute_timing()
+    test_retry_route_until_it_avoids_food()
     test_food_route_only_on_deadly_loop()
     test_lone_food_uses_nearest_path()
     test_food_bulge_stops_when_food_is_included()

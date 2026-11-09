@@ -18,6 +18,7 @@ from collections import deque
 # ゲームIDごとのルート。
 # route は頭を始点とする単純閉路で、各要素は [x, y]。末尾の次は先頭に戻る。
 # snake_length は前回の move 時点の体長。増えていれば前ターンに餌を取っている。
+# avoid_food_retry は、食べたあとの閉路が餌を通るとき真。通らない閉路か、次に食べるまで毎ターン作り直す。
 _routes: typing.Dict[str, typing.Dict] = {}
 
 
@@ -332,7 +333,9 @@ def _cycle_along_body(
     width: int,
     height: int,
     min_steps: int = 1,
-) -> typing.Optional[typing.Tuple[typing.List[typing.Tuple[int, int]], int]]:
+) -> typing.Optional[
+    typing.Tuple[typing.List[typing.Tuple[int, int]], int, bool]
+]:
     """頭から空きを通ってしっぽへ行き、体を戻って閉じる閉路と、しっぽの位置。"""
     if len(body) < 3 or len(set(body)) != len(body):
         return None
@@ -354,7 +357,7 @@ def _cycle_along_body(
     stepped = [cell for cell in path[1:-1] if cell in food]
     if stepped:
         print(f"ROUTE: 餌で塞がれているため通る {[list(cell) for cell in stepped]}")
-    return cycle, len(path) - 1
+    return cycle, len(path) - 1, bool(stepped)
 
 
 def _logical_body(
@@ -373,7 +376,7 @@ def build_cycle(
     food: typing.Iterable[typing.Tuple[int, int]],
     width: int,
     height: int,
-) -> typing.Optional[typing.List[typing.List[int]]]:
+) -> typing.Optional[typing.Tuple[typing.List[typing.List[int]], bool]]:
     """頭を始点とする単純閉路。頭からしっぽまでを通して作る。"""
     raw = [(cell[0], cell[1]) for cell in body]
     stacked = len(raw) >= 2 and raw[-1] == raw[-2]
@@ -385,7 +388,7 @@ def build_cycle(
     along_body = _cycle_along_body(logical, food_set, width, height, min_steps)
     if along_body is None:
         return None
-    cycle, tail_index = along_body
+    cycle, tail_index, hits_food = along_body
     # 伸ばすのは頭からしっぽの手前まで。しっぽから首までは体の並びを保つ。
     cycle = _extend_open_pairs(
         cycle, food_set, width, height, neck, tail_index
@@ -395,7 +398,18 @@ def build_cycle(
         return None
     if stacked:
         print("ROUTE: しっぽが重なっているため、しっぽへ直行しない")
-    return [[x, y] for x, y in cycle]
+    return [[x, y] for x, y in cycle], hits_food
+
+
+def _mark_food_retry(state: typing.Dict) -> None:
+    """頭からしっぽの路が餌を通ったとき、次の手でも探索し直す印をつける。"""
+    hits = bool(state["hits_food"])
+    was_retrying = bool(state.get("avoid_food_retry"))
+    state["avoid_food_retry"] = hits
+    if hits:
+        print("ROUTE: 餌を通るため、通らない閉路が見つかるか食べるまで探索する")
+    elif was_retrying:
+        print("ROUTE: 餌を通らない閉路が見つかった")
 
 
 def _head_and_neck(
@@ -414,15 +428,18 @@ def _store_route(game_state: typing.Dict, reason: str) -> bool:
     height = game_state["board"]["height"]
     body = [(part["x"], part["y"]) for part in game_state["you"]["body"]]
     food = [(item["x"], item["y"]) for item in game_state["board"]["food"]]
-    route = build_cycle(head, body, food, width, height)
-    if not route:
+    built = build_cycle(head, body, food, width, height)
+    if not built:
         print(f"ROUTE {reason}: 頭からしっぽの閉路を作れなかった head={list(head)}")
         return False
+    route, hits_food = built
     print(f"ROUTE {reason}: cells={len(route)} head={list(head)}")
     _routes[game_id] = {
         "route": route,
         "food_route": None,
         "snake_length": game_state["you"]["length"],
+        "avoid_food_retry": False,
+        "hits_food": hits_food,
     }
     return True
 
@@ -638,9 +655,22 @@ def move(game_state: typing.Dict) -> typing.Dict:
     elif length > state["snake_length"]:
         if _store_route(game_state, "餌を取った次のターン"):
             state = _routes[game_id]
+            _mark_food_retry(state)
         else:
-            _routes.pop(game_id, None)
-            state = None
+            state["snake_length"] = length
+            state["food_route"] = None
+            state["route"] = []
+            state["avoid_food_retry"] = True
+            print("ROUTE: 食べたあとの閉路を作れなかったため、次の手も探索する")
+    elif state.get("avoid_food_retry"):
+        if _store_route(game_state, "餌を避けるため再探索"):
+            state = _routes[game_id]
+            # 作り直すと印は一旦消える。直前まで探索中だったことを戻してから判定する。
+            state["avoid_food_retry"] = True
+            _mark_food_retry(state)
+        else:
+            state["snake_length"] = length
+            print("ROUTE: 再探索できなかったため前の閉路を使う")
     else:
         state["snake_length"] = length
 
