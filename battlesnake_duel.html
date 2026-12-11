@@ -1196,13 +1196,23 @@ Battlesnake Duel ローカル確認用盤面 (Standard Rules / 11x11)
       score += (myFoodArea - oppFoodArea) * 180;
       score += (myLen - oppLen) * 120;
 
+      // 次のターンの逃げ道数を算出する
+      let exits = 0;
+      for (const d2 of VALID_MOVES) {
+        const p2 = addDelta(myHead, d2);
+        if (inBounds(p2) && !myBlocked.has(p2.y * BOARD_SIZE + p2.x)) {
+          exits++;
+        }
+      }
+
       // (C) 頭同士の距離（衝突リスク vs 圧力）
       const distToOppHead = manhattan(myHead, oppHead);
       if (distToOppHead === 1) {
         if (myLen > oppLen) {
           score += reachable >= myLen ? 90 : 10;
-        } else {
-          score -= 500;
+        } else if (exits <= 1) {
+          // 逃げ道が1つ以下で詰みやすい状況のみ減点する
+          score -= 300;
         }
       } else if (myLen > oppLen && distToOppHead <= 4) {
         score += (5 - distToOppHead) * 10;
@@ -1253,14 +1263,6 @@ Battlesnake Duel ローカル確認用盤面 (Standard Rules / 11x11)
       const center = Math.floor(BOARD_SIZE / 2);
       const centerDist = Math.abs(myHead.x - center) + Math.abs(myHead.y - center);
       score += (center * 2 - centerDist) * 1.0;
-
-      let exits = 0;
-      for (const d2 of VALID_MOVES) {
-        const p2 = addDelta(myHead, d2);
-        if (inBounds(p2) && !myBlocked.has(p2.y * BOARD_SIZE + p2.x)) {
-          exits++;
-        }
-      }
       score += exits * 4;
 
       return score;

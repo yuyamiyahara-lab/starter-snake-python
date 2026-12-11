@@ -349,6 +349,13 @@ def _evaluate_state(state: _SimState, depth_from_root: int) -> float:
         # 体長リードを直接評価（先読みで餌を食べた展開を正しく評価するため）
         score += (my_len - max_opp_len) * 120.0
 
+    # 次のターンの逃げ道数（自由度）を算出する
+    exits = 0
+    for dx, dy in MOVE_DELTAS.values():
+        px, py = my_head[0] + dx, my_head[1] + dy
+        if _in_bounds(px, py, width, height) and (py * width + px) not in my_blocked:
+            exits += 1
+
     # (C) 相手の頭との距離（頭衝突リスク vs 圧力）
     for opp in alive_opps:
         opp_head = opp.body[0]
@@ -357,8 +364,9 @@ def _evaluate_state(state: _SimState, depth_from_root: int) -> float:
         if dist_to_opp_head == 1:
             if my_len > opp_len:
                 score += 90.0 if reachable >= my_len else 10.0
-            else:
-                score -= 500.0
+            elif exits <= 1:
+                # 逃げ道が1つ以下で詰みやすい状況のみ減点する
+                score -= 300.0
         elif my_len > opp_len and dist_to_opp_head <= 4:
             score += (5 - dist_to_opp_head) * 10.0
 
@@ -406,12 +414,6 @@ def _evaluate_state(state: _SimState, depth_from_root: int) -> float:
     center_y = height // 2
     center_dist = abs(my_head[0] - center_x) + abs(my_head[1] - center_y)
     score += ((center_x + center_y) - center_dist) * 1.0
-
-    exits = 0
-    for dx, dy in MOVE_DELTAS.values():
-        px, py = my_head[0] + dx, my_head[1] + dy
-        if _in_bounds(px, py, width, height) and (py * width + px) not in my_blocked:
-            exits += 1
     score += exits * 4.0
 
     return score
