@@ -10,7 +10,6 @@
 # To get you started we've included code to prevent your Battlesnake from moving backwards.
 # For more info see docs.battlesnake.com
 
-import random
 import typing
 
 
@@ -43,63 +42,58 @@ def end(game_state: typing.Dict):
 # Valid moves are "up", "down", "left", or "right"
 # See https://docs.battlesnake.com/api/example-move for available data
 def move(game_state: typing.Dict) -> typing.Dict:
+    directions = {"up": (0, 1), "down": (0, -1), "left": (-1, 0), "right": (1, 0)}
+    you = game_state["you"]
+    my_body = you["body"]
+    my_head = my_body[0]
+    head = (my_head["x"], my_head["y"])
+    neck = my_body[1] if len(my_body) > 1 else my_head
+    board = game_state["board"]
+    snakes = [s for s in board["snakes"] if s["id"] != you["id"]]
 
-    is_move_safe = {"up": True, "down": True, "left": True, "right": True}
+    # ???????????????????????????????
+    longer_than_opponents = bool(snakes) and all(len(my_body) > len(s["body"]) for s in snakes)
+    target = None
+    if longer_than_opponents:
+        target = min(snakes, key=lambda s: abs(s["body"][0]["x"] - head[0]) + abs(s["body"][0]["y"] - head[1]))["body"][0]
+    else:
+        food = board.get("food", [])
+        if food:
+            target = min(food, key=lambda f: abs(f["x"] - head[0]) + abs(f["y"] - head[1]))
 
-    # We've included code to prevent your Battlesnake from moving backwards
-    my_head = game_state["you"]["body"][0]  # Coordinates of your head
-    my_neck = game_state["you"]["body"][1]  # Coordinates of your "neck"
-
-    if my_neck["x"] < my_head["x"]:  # Neck is left of head, don't move left
-        is_move_safe["left"] = False
-
-    elif my_neck["x"] > my_head["x"]:  # Neck is right of head, don't move right
-        is_move_safe["right"] = False
-
-    elif my_neck["y"] < my_head["y"]:  # Neck is below head, don't move down
-        is_move_safe["down"] = False
-
-    elif my_neck["y"] > my_head["y"]:  # Neck is above head, don't move up
-        is_move_safe["up"] = False
-
-    # 盤面の外へ出る方向を禁止する。座標は 0 以上、width / height 未満。
-    board_width = game_state["board"]["width"]
-    board_height = game_state["board"]["height"]
-
-    if my_head["x"] == 0:
-        is_move_safe["left"] = False
-    if my_head["x"] == board_width - 1:
-        is_move_safe["right"] = False
-    if my_head["y"] == 0:
-        is_move_safe["down"] = False
-    if my_head["y"] == board_height - 1:
-        is_move_safe["up"] = False
-
-    # TODO: Step 2 - Prevent your Battlesnake from colliding with itself
-    # my_body = game_state['you']['body']
-
-    # TODO: Step 3 - Prevent your Battlesnake from colliding with other Battlesnakes
-    # opponents = game_state['board']['snakes']
-
-    # Are there any safe moves left?
+    occupied = {(p["x"], p["y"]) for p in my_body[:-1]}
+    for snake in snakes:
+        occupied.update((p["x"], p["y"]) for p in snake["body"][:-1])
+    # ????????????????????
+    dangerous_heads = {(s["body"][0]["x"], s["body"][0]["y"]) for s in snakes if len(my_body) <= len(s["body"])}
+    food_positions = {(f["x"], f["y"]) for f in board.get("food", [])}
     safe_moves = []
-    for move, isSafe in is_move_safe.items():
-        if isSafe:
-            safe_moves.append(move)
+    for name, (dx, dy) in directions.items():
+        pos = (head[0] + dx, head[1] + dy)
+        if pos == (neck["x"], neck["y"]):
+            continue
+        if not (0 <= pos[0] < board["width"] and 0 <= pos[1] < board["height"]):
+            continue
+        if pos in occupied or pos in dangerous_heads:
+            continue
+        safe_moves.append((name, pos))
 
-    if len(safe_moves) == 0:
-        print(f"MOVE {game_state['turn']}: No safe moves detected! Moving down")
-        return {"move": "down"}
+    if not safe_moves:
+        # ?????????????????
+        return {"move": "up"}
 
-    # Choose a random move from the safe ones
-    next_move = random.choice(safe_moves)
+    def score(item):
+        _, pos = item
+        if target is None:
+            return 0
+        distance = abs(target["x"] - pos[0]) + abs(target["y"] - pos[1])
+        if not longer_than_opponents and pos in food_positions:
+            distance -= 10
+        return distance
 
-    # TODO: Step 4 - Move towards food instead of random, to regain health and survive longer
-    # food = game_state['board']['food']
-
-    print(f"MOVE {game_state['turn']}: {next_move}")
+    next_move = min(safe_moves, key=score)[0]
+    print(f"MOVE {game_state['turn']}: {next_move}; longer={longer_than_opponents}")
     return {"move": next_move}
-
 
 # Start server when `python main.py` is run
 if __name__ == "__main__":
