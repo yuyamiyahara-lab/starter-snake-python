@@ -135,7 +135,7 @@ Battlesnake Duel ローカル確認用盤面 (Standard Rules / 11x11)
                 <button type="button" data-side="player" data-move="right" class="move-btn h-9 rounded-lg bg-blue-50 hover:bg-blue-100 active:bg-blue-200 border border-blue-300 font-bold text-blue-900 text-xs transition">D / →</button>
               </div>
             </div>
-            <div class="text-[11px] text-slate-500 text-center">
+              <div class="text-[11px] text-slate-500 text-center">
               両者が入力すると<br class="hidden sm:inline" />同時に1ターン進行
             </div>
             <div class="flex flex-col items-center gap-1.5">
@@ -150,6 +150,41 @@ Battlesnake Duel ローカル確認用盤面 (Standard Rules / 11x11)
               </div>
             </div>
           </div>
+
+          <!-- AI同士用（観戦・再生制御） -->
+          <div id="pad-ai-vs-ai" class="hidden flex-col sm:flex-row items-center justify-between gap-3">
+            <div class="flex items-center gap-2">
+              <button
+                id="ai-play-toggle-btn"
+                type="button"
+                class="px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold transition shadow-sm"
+              >
+                再生
+              </button>
+              <button
+                id="ai-step-btn"
+                type="button"
+                class="px-3 py-2 rounded-lg border border-slate-300 bg-slate-50 hover:bg-slate-100 text-slate-800 text-xs font-semibold transition"
+              >
+                1手進める
+              </button>
+            </div>
+            <div class="flex items-center gap-2.5 w-full sm:w-auto">
+              <label for="ai-interval-slider" class="text-xs font-semibold text-slate-600 whitespace-nowrap">
+                最短ターン間隔
+              </label>
+              <input
+                id="ai-interval-slider"
+                type="range"
+                min="20"
+                max="1000"
+                step="20"
+                value="200"
+                class="flex-1 sm:w-36 accent-blue-600 cursor-pointer"
+              />
+              <span id="ai-interval-label" class="text-xs font-mono font-bold text-slate-800 w-14 text-right">200 ms</span>
+            </div>
+          </div>
         </div>
       </div>
 
@@ -162,20 +197,27 @@ Battlesnake Duel ローカル確認用盤面 (Standard Rules / 11x11)
             <!-- 対戦モード切替 -->
             <div>
               <span class="block text-xs font-semibold text-slate-600 mb-1">対戦モード</span>
-              <div class="grid grid-cols-2 gap-1.5 p-1 bg-slate-100 rounded-lg" role="radiogroup" aria-label="対戦モード">
+              <div class="grid grid-cols-3 gap-1.5 p-1 bg-slate-100 rounded-lg" role="radiogroup" aria-label="対戦モード">
                 <button
                   id="mode-ai-btn"
                   type="button"
-                  class="px-3 py-1.5 rounded-md text-xs font-bold transition bg-white text-slate-900 shadow-sm"
+                  class="px-2 py-1.5 rounded-md text-xs font-bold transition bg-white text-slate-900 shadow-sm"
                 >
                   対AI戦（1人）
                 </button>
                 <button
                   id="mode-pvp-btn"
                   type="button"
-                  class="px-3 py-1.5 rounded-md text-xs font-bold transition text-slate-600 hover:text-slate-900"
+                  class="px-2 py-1.5 rounded-md text-xs font-bold transition text-slate-600 hover:text-slate-900"
                 >
                   人間同士（2P）
+                </button>
+                <button
+                  id="mode-ai-vs-ai-btn"
+                  type="button"
+                  class="px-2 py-1.5 rounded-md text-xs font-bold transition text-slate-600 hover:text-slate-900"
+                >
+                  AI同士（観戦）
                 </button>
               </div>
             </div>
@@ -205,6 +247,26 @@ Battlesnake Duel ローカル確認用盤面 (Standard Rules / 11x11)
                 >
                   単純（元仕様）
                 </button>
+              </div>
+            </div>
+
+            <!-- AI同士アルゴリズム選択（AI同士モードのみ表示） -->
+            <div id="ai-vs-ai-section" class="hidden grid grid-cols-2 gap-2">
+              <div>
+                <label for="ai-p1-select" class="block text-xs font-semibold text-blue-700 mb-1">青 (P1) AI</label>
+                <select id="ai-p1-select" class="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-800 focus:outline-none focus:ring-2 focus:ring-blue-500">
+                  <option value="aggressive_v2" selected>積極・圧力型 ver2</option>
+                  <option value="aggressive">積極・圧力型（強）</option>
+                  <option value="simple">単純（元仕様）</option>
+                </select>
+              </div>
+              <div>
+                <label for="ai-p2-select" class="block text-xs font-semibold text-amber-700 mb-1">橙 (P2) AI</label>
+                <select id="ai-p2-select" class="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-800 focus:outline-none focus:ring-2 focus:ring-amber-500">
+                  <option value="aggressive_v2">積極・圧力型 ver2</option>
+                  <option value="aggressive" selected>積極・圧力型（強）</option>
+                  <option value="simple">単純（元仕様）</option>
+                </select>
               </div>
             </div>
 
@@ -1532,22 +1594,52 @@ Battlesnake Duel ローカル確認用盤面 (Standard Rules / 11x11)
       return nextState;
     }
 
+    function chooseAiMoveForSide(state, sideIdx, aiMode, rng) {
+      const targetState = sideIdx === 1
+        ? state
+        : { ...state, snakes: [state.snakes[1], state.snakes[0]] };
+      if (aiMode === 'aggressive_v2') {
+        return chooseAggressiveV2OpponentMove(targetState, rng);
+      }
+      if (aiMode === 'aggressive') {
+        return chooseAggressiveOpponentMove(targetState, rng);
+      }
+      return chooseOpponentMove(targetState, rng);
+    }
+
     // =========================================================================
-    // アプリケーション状態と履歴管理（1手戻す・2P対戦対応）
+    // アプリケーション状態と履歴管理（1手戻す・2P対戦・AI同士対応）
     // =========================================================================
-    let gameMode = 'ai'; // 'ai' | 'pvp'
+    let gameMode = 'ai'; // 'ai' | 'pvp' | 'ai_vs_ai'
     let aiProfile = 'aggressive'; // 'aggressive' | 'aggressive_v2' | 'simple'
+    let aiP1Profile = 'aggressive_v2';
+    let aiP2Profile = 'aggressive';
+    let aiAutoPlaying = false;
+    let aiAutoTimer = null;
+    let aiMinIntervalMs = 200;
     let currentState = null;
     let currentRng = null;
     let historyStack = []; // [{ state, rngState }]
     let pendingMoves = { player: null, opponent: null };
 
+    function stopAiAutoPlay() {
+      aiAutoPlaying = false;
+      if (aiAutoTimer !== null) {
+        clearTimeout(aiAutoTimer);
+        aiAutoTimer = null;
+      }
+    }
+
     function initGame(seed) {
+      stopAiAutoPlay();
       const trimmed = String(seed).trim() || 'ou-pbl-2026';
       const { state, rng } = createInitialGame(trimmed);
       if (gameMode === 'pvp') {
         state.resultSummary = '対局中：P1（WASD）と P2（矢印キー）の両方が入力すると同時に1ターン進みます。';
         state.logs[0] = `[T0] 初期化 [2P対戦] (seed: ${trimmed}) / P1 (${state.snakes[0].body[0].x},${state.snakes[0].body[0].y}), P2 (${state.snakes[1].body[0].x},${state.snakes[1].body[0].y})`;
+      } else if (gameMode === 'ai_vs_ai') {
+        state.resultSummary = '待機中：「再生」または「1手進める」でAI同士の対局を開始します。';
+        state.logs[0] = `[T0] 初期化 [AI同士] (seed: ${trimmed}) / 青 (${state.snakes[0].body[0].x},${state.snakes[0].body[0].y}), 橙 (${state.snakes[1].body[0].x},${state.snakes[1].body[0].y})`;
       }
       currentState = state;
       currentRng = rng;
@@ -1557,8 +1649,9 @@ Battlesnake Duel ローカル確認用盤面 (Standard Rules / 11x11)
     }
 
     function setGameMode(mode) {
-      if (mode !== 'ai' && mode !== 'pvp') return;
+      if (mode !== 'ai' && mode !== 'pvp' && mode !== 'ai_vs_ai') return;
       if (gameMode === mode) return;
+      stopAiAutoPlay();
       gameMode = mode;
       const seedVal = document.getElementById('seed-input').value;
       initGame(seedVal);
@@ -1569,6 +1662,55 @@ Battlesnake Duel ローカル確認用盤面 (Standard Rules / 11x11)
       if (aiProfile === profile) return;
       aiProfile = profile;
       updateUI();
+    }
+
+    function stepAiVsAiTurn() {
+      if (gameMode !== 'ai_vs_ai' || !currentState || currentState.status !== 'playing') {
+        stopAiAutoPlay();
+        updateUI();
+        return;
+      }
+      historyStack.push({
+        state: cloneState(currentState),
+        rngState: currentRng.state
+      });
+      const p1Move = chooseAiMoveForSide(currentState, 0, aiP1Profile, currentRng);
+      const p2Move = chooseAiMoveForSide(currentState, 1, aiP2Profile, currentRng);
+      currentState = stepTurn(currentState, p1Move, currentRng, p2Move, false, aiP2Profile);
+      if (currentState.status !== 'playing') {
+        stopAiAutoPlay();
+      }
+      updateUI();
+    }
+
+    function runAiAutoLoop() {
+      if (!aiAutoPlaying || gameMode !== 'ai_vs_ai' || !currentState || currentState.status !== 'playing') {
+        stopAiAutoPlay();
+        updateUI();
+        return;
+      }
+      const startedAt = performance.now();
+      stepAiVsAiTurn();
+      if (!aiAutoPlaying || !currentState || currentState.status !== 'playing') {
+        return;
+      }
+      const elapsed = performance.now() - startedAt;
+      const delay = Math.max(0, aiMinIntervalMs - elapsed);
+      aiAutoTimer = setTimeout(runAiAutoLoop, delay);
+    }
+
+    function toggleAiAutoPlay() {
+      if (gameMode !== 'ai_vs_ai' || !currentState || currentState.status !== 'playing') {
+        return;
+      }
+      if (aiAutoPlaying) {
+        stopAiAutoPlay();
+        updateUI();
+      } else {
+        aiAutoPlaying = true;
+        updateUI();
+        runAiAutoLoop();
+      }
     }
 
     function handleMoveInput(side, move) {
@@ -1607,6 +1749,7 @@ Battlesnake Duel ローカル確認用盤面 (Standard Rules / 11x11)
 
     function undoMove() {
       if (historyStack.length === 0) return;
+      stopAiAutoPlay();
       const snapshot = historyStack.pop();
       currentState = snapshot.state;
       currentRng = new SeededRNG(snapshot.rngState, true);
@@ -1911,19 +2054,25 @@ Battlesnake Duel ローカル確認用盤面 (Standard Rules / 11x11)
       const title = document.getElementById('status-title');
       const reason = document.getElementById('status-reason');
       const isPvp = gameMode === 'pvp';
+      const isAiVsAi = gameMode === 'ai_vs_ai';
 
       // モード表示・操作UIの切り替え
-      const modeAiBtn = document.getElementById('mode-ai-btn');
-      const modePvpBtn = document.getElementById('mode-pvp-btn');
-      modeAiBtn.className = isPvp
-        ? 'px-3 py-1.5 rounded-md text-xs font-bold transition text-slate-600 hover:text-slate-900'
-        : 'px-3 py-1.5 rounded-md text-xs font-bold transition bg-white text-slate-900 shadow-sm';
-      modePvpBtn.className = isPvp
-        ? 'px-3 py-1.5 rounded-md text-xs font-bold transition bg-white text-slate-900 shadow-sm'
-        : 'px-3 py-1.5 rounded-md text-xs font-bold transition text-slate-600 hover:text-slate-900';
+      const modeButtons = {
+        ai: document.getElementById('mode-ai-btn'),
+        pvp: document.getElementById('mode-pvp-btn'),
+        ai_vs_ai: document.getElementById('mode-ai-vs-ai-btn')
+      };
+      const modeActiveClass = 'px-2 py-1.5 rounded-md text-xs font-bold transition bg-white text-slate-900 shadow-sm';
+      const modeInactiveClass = 'px-2 py-1.5 rounded-md text-xs font-bold transition text-slate-600 hover:text-slate-900';
+      for (const [key, btn] of Object.entries(modeButtons)) {
+        btn.className = gameMode === key ? modeActiveClass : modeInactiveClass;
+      }
 
       const aiSection = document.getElementById('ai-profile-section');
-      aiSection.classList.toggle('hidden', isPvp);
+      const aiVsAiSection = document.getElementById('ai-vs-ai-section');
+      aiSection.classList.toggle('hidden', gameMode !== 'ai');
+      aiVsAiSection.classList.toggle('hidden', !isAiVsAi);
+
       const aiButtons = {
         aggressive: document.getElementById('ai-aggressive-btn'),
         aggressive_v2: document.getElementById('ai-aggressive-v2-btn'),
@@ -1935,23 +2084,51 @@ Battlesnake Duel ローカル確認用盤面 (Standard Rules / 11x11)
         btn.className = aiProfile === key ? activeBtnClass : inactiveBtnClass;
       }
 
-      document.getElementById('controls-hint').textContent = isPvp
-        ? '操作: P1=WASD / P2=矢印キー（両者入力で同時解決・押しっぱなし無効）'
-        : '操作: 矢印キー または WASD（押しっぱなし無効）';
+      if (isAiVsAi) {
+        document.getElementById('controls-hint').textContent = '操作: 「再生 / 一時停止」または「1手進める」でAI同士を進行';
+      } else if (isPvp) {
+        document.getElementById('controls-hint').textContent = '操作: P1=WASD / P2=矢印キー（両者入力で同時解決・押しっぱなし無効）';
+      } else {
+        document.getElementById('controls-hint').textContent = '操作: 矢印キー または WASD（押しっぱなし無効）';
+      }
 
-      document.getElementById('pad-single').classList.toggle('hidden', isPvp);
+      document.getElementById('pad-single').classList.toggle('hidden', gameMode !== 'ai');
       document.getElementById('pad-pvp').classList.toggle('hidden', !isPvp);
       document.getElementById('pad-pvp').classList.toggle('flex', isPvp);
+      const padAiVsAi = document.getElementById('pad-ai-vs-ai');
+      padAiVsAi.classList.toggle('hidden', !isAiVsAi);
+      padAiVsAi.classList.toggle('flex', isAiVsAi);
+
+      const playToggleBtn = document.getElementById('ai-play-toggle-btn');
+      const stepBtn = document.getElementById('ai-step-btn');
+      const canStep = isAiVsAi && currentState.status === 'playing';
+      playToggleBtn.disabled = !canStep;
+      stepBtn.disabled = !canStep || aiAutoPlaying;
+      playToggleBtn.textContent = aiAutoPlaying ? '一時停止' : '再生';
+      playToggleBtn.className = aiAutoPlaying
+        ? 'px-4 py-2 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold transition shadow-sm disabled:opacity-40'
+        : 'px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold transition shadow-sm disabled:opacity-40';
+      stepBtn.className = 'px-3 py-2 rounded-lg border border-slate-300 bg-slate-50 hover:bg-slate-100 text-slate-800 text-xs font-semibold transition disabled:opacity-40';
 
       const aiTitleMap = {
         aggressive: '相手（積極・圧力AI）',
         aggressive_v2: '相手（積極・圧力AI ver2）',
         simple: '相手（単純アルゴリズム）'
       };
-      document.getElementById('player-card-title').textContent = isPvp ? 'プレイヤー1（WASD）' : 'プレイヤー';
-      document.getElementById('opponent-card-title').textContent = isPvp
-        ? 'プレイヤー2（矢印キー）'
-        : (aiTitleMap[aiProfile] || '相手（AI）');
+      const aiShortLabelMap = {
+        aggressive: '積極・圧力',
+        aggressive_v2: '積極 ver2',
+        simple: '単純'
+      };
+      if (isAiVsAi) {
+        document.getElementById('player-card-title').textContent = `青 AI（${aiShortLabelMap[aiP1Profile] || aiP1Profile}）`;
+        document.getElementById('opponent-card-title').textContent = `橙 AI（${aiShortLabelMap[aiP2Profile] || aiP2Profile}）`;
+      } else {
+        document.getElementById('player-card-title').textContent = isPvp ? 'プレイヤー1（WASD）' : 'プレイヤー';
+        document.getElementById('opponent-card-title').textContent = isPvp
+          ? 'プレイヤー2（矢印キー）'
+          : (aiTitleMap[aiProfile] || '相手（AI）');
+      }
 
       // 2P入力待機バッジ（入力方向は相手に見えないよう「入力済み」とだけ表示）
       const pPendingBadge = document.getElementById('player-pending-badge');
@@ -2085,7 +2262,7 @@ Battlesnake Duel ローカル確認用盤面 (Standard Rules / 11x11)
 
       if (gameMode === 'ai') {
         handleMoveInput('player', wasdMove || arrowMove);
-      } else {
+      } else if (gameMode === 'pvp') {
         if (wasdMove) {
           handleMoveInput('player', wasdMove);
         } else if (arrowMove) {
@@ -2108,6 +2285,33 @@ Battlesnake Duel ローカル確認用盤面 (Standard Rules / 11x11)
 
     document.getElementById('mode-pvp-btn').addEventListener('click', () => {
       setGameMode('pvp');
+    });
+
+    document.getElementById('mode-ai-vs-ai-btn').addEventListener('click', () => {
+      setGameMode('ai_vs_ai');
+    });
+
+    document.getElementById('ai-p1-select').addEventListener('change', (e) => {
+      aiP1Profile = e.target.value;
+      updateUI();
+    });
+
+    document.getElementById('ai-p2-select').addEventListener('change', (e) => {
+      aiP2Profile = e.target.value;
+      updateUI();
+    });
+
+    document.getElementById('ai-play-toggle-btn').addEventListener('click', () => {
+      toggleAiAutoPlay();
+    });
+
+    document.getElementById('ai-step-btn').addEventListener('click', () => {
+      stepAiVsAiTurn();
+    });
+
+    document.getElementById('ai-interval-slider').addEventListener('input', (e) => {
+      aiMinIntervalMs = Number(e.target.value) || 200;
+      document.getElementById('ai-interval-label').textContent = `${aiMinIntervalMs} ms`;
     });
 
     document.getElementById('ai-aggressive-btn').addEventListener('click', () => {
