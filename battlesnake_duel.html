@@ -1,0 +1,2331 @@
+<!--
+================================================================================
+Battlesnake Duel ローカル確認用盤面 (Standard Rules / 11x11)
+完成条件 確認結果（内蔵セルフテスト runSelfTests() でも再検証可能）:
+1. [OK] 体力1で餌に乗ると、体力100、体長が1増えて生存する。
+   - 手順3で体力が0になっても手順4で100へ回復し末尾が複製されるため、その後の死亡判定で生存を確認。
+2. [OK] 食べないターンに自分の尾へ入っても生存する。
+   - 手順2で移動前の尾が取り除かれるため、頭が移動前の尾の座標へ入っても自己衝突せず生存を確認。
+3. [OK] 食べるターンに自分の尾がいたマスへ入ると死亡する。
+   - 公式 standard ルール（手順1〜4）では餌を食べたターンに末尾が複製され2重になるため、
+     成長した尾が残っている状態で尾のマスへ入ると手順2で1つ消えてももう1つが残り自己衝突で死亡することを確認。
+4. [OK] 同じ体長で同じマスに頭が入ると両方死亡する。
+   - 体衝突ではなく頭同士の衝突 (head-to-head) として記録され、両者死亡・引き分けになることを確認。
+5. [OK] 長い蛇が短い蛇と同じマスに頭を入れると、長い蛇だけ生存する。
+   - 長い蛇が生存し勝ち、短い蛇が頭同士の衝突で死亡することを確認（餌同時摂取時の体力100・成長維持も確認）。
+6. [OK] 盤外で死亡する。
+   - x < 0, x >= 11, y < 0, y >= 11 のいずれでも壁衝突として死亡することを確認。
+7. [OK] 同じシードで初期化すると、蛇の位置と初期餌が同じになる。
+   - 決定論的 PRNG (xmur3 + Mulberry32) と Fisher-Yates シャッフルにより、同一シードで完全一致を確認。
+================================================================================
+-->
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Battlesnake Duel ローカル確認盤面 (11×11 Standard)</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600;700&family=Noto+Sans+JP:wght@400;600;700&display=swap" rel="stylesheet" />
+  <style>
+    body {
+      font-family: 'Inter', 'Noto Sans JP', sans-serif;
+      background-color: #f8fafc;
+      color: #0f172a;
+    }
+    canvas {
+      display: block;
+      width: 100%;
+      height: 100%;
+      touch-action: manipulation;
+    }
+  </style>
+</head>
+<body class="min-h-screen py-4 px-3 sm:px-6">
+  <div class="max-w-6xl mx-auto">
+    <!-- ヘッダー -->
+    <header class="mb-4 flex flex-col sm:flex-row sm:items-end sm:justify-between gap-2 border-b border-slate-200 pb-3">
+      <div>
+        <h1 class="text-xl sm:text-2xl font-bold text-slate-900">Battlesnake Duel ローカル確認盤面</h1>
+        <p class="text-xs sm:text-sm text-slate-600">Standard ルール / 11×11 / 左下原点 (0,0) / Coiled Start (体長3・体力100)</p>
+      </div>
+      <div id="controls-hint" class="text-xs text-slate-500">
+        操作: 矢印キー または WASD（押しっぱなし無効）
+      </div>
+    </header>
+
+    <!-- 勝敗・状態バナー（常に表示） -->
+    <section id="status-banner" class="mb-4 rounded-xl border p-3 sm:p-4 bg-white border-slate-200 shadow-sm flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+      <div class="flex items-center gap-3">
+        <span id="status-badge" class="inline-flex items-center px-3 py-1 rounded-full text-xs font-bold bg-emerald-100 text-emerald-800">
+          対局中
+        </span>
+        <div>
+          <div id="status-title" class="font-bold text-slate-900 text-sm sm:text-base">ターン進行待ち（キーを押すと1ターン進みます）</div>
+          <div id="status-reason" class="text-xs sm:text-sm text-slate-600">プレイヤーと相手の手を同時に解決します。</div>
+        </div>
+      </div>
+      <div class="flex items-center gap-4 text-sm font-semibold text-slate-700 shrink-0">
+        <div>ターン: <span id="turn-display" class="text-lg font-bold text-slate-900 tabular-nums">0</span></div>
+        <div>餌: <span id="food-count-display" class="text-lg font-bold text-rose-600 tabular-nums">0</span></div>
+      </div>
+    </section>
+
+    <!-- メインコンテンツ -->
+    <main class="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+      <!-- 左カラム：盤面と凡例・タッチ操作 -->
+      <div class="lg:col-span-7 flex flex-col gap-3">
+        <div class="bg-white rounded-2xl border border-slate-200 shadow-sm p-3 sm:p-4">
+          <!-- 正方形のレスポンシブコンテナ -->
+          <div id="board-container" class="w-full max-w-[560px] mx-auto aspect-square relative">
+            <canvas id="board-canvas" aria-label="Battlesnake 11x11 盤面"></canvas>
+          </div>
+
+          <!-- 凡例 -->
+          <div class="mt-3 pt-3 border-t border-slate-100 flex flex-wrap items-center justify-center gap-x-4 gap-y-2 text-xs text-slate-600">
+            <div class="flex items-center gap-1.5">
+              <span class="w-3.5 h-3.5 rounded bg-blue-600 inline-block border border-blue-800"></span>
+              <span>プレイヤー（頭＝目付き / 尾＝小丸）</span>
+            </div>
+            <div class="flex items-center gap-1.5">
+              <span class="w-3.5 h-3.5 rounded bg-amber-500 inline-block border border-amber-700"></span>
+              <span>相手AI（頭＝目付き / 尾＝小丸）</span>
+            </div>
+            <div class="flex items-center gap-1.5">
+              <span class="w-3.5 h-3.5 rounded-full bg-rose-500 inline-block border border-rose-700"></span>
+              <span>餌</span>
+            </div>
+            <div class="flex items-center gap-1.5">
+              <span class="px-1.5 py-0.5 rounded bg-slate-800 text-white font-bold text-[10px]">×3</span>
+              <span>同マスに重なっている体節数</span>
+            </div>
+          </div>
+        </div>
+
+        <!-- 画面上の方向ボタン（モバイル・クリック確認用） -->
+        <div class="bg-white rounded-2xl border border-slate-200 shadow-sm p-3 flex flex-col gap-3">
+          <!-- 対AI用（1P） -->
+          <div id="pad-single" class="flex flex-col sm:flex-row items-center justify-between gap-3">
+            <div class="text-xs text-slate-600">
+              <div class="font-semibold text-slate-800 mb-0.5">キーボード / ボタン操作</div>
+              <div><kbd class="px-1.5 py-0.5 bg-slate-100 border border-slate-300 rounded text-[11px]">↑↓←→</kbd> または <kbd class="px-1.5 py-0.5 bg-slate-100 border border-slate-300 rounded text-[11px]">WASD</kbd> で移動</div>
+            </div>
+            <div class="grid grid-cols-3 gap-1.5 w-36 shrink-0" role="group" aria-label="移動ボタン">
+              <div></div>
+              <button type="button" data-side="player" data-move="up" class="move-btn h-10 rounded-lg bg-slate-100 hover:bg-blue-100 active:bg-blue-200 border border-slate-300 font-bold text-slate-800 text-sm transition">↑</button>
+              <div></div>
+              <button type="button" data-side="player" data-move="left" class="move-btn h-10 rounded-lg bg-slate-100 hover:bg-blue-100 active:bg-blue-200 border border-slate-300 font-bold text-slate-800 text-sm transition">←</button>
+              <button type="button" data-side="player" data-move="down" class="move-btn h-10 rounded-lg bg-slate-100 hover:bg-blue-100 active:bg-blue-200 border border-slate-300 font-bold text-slate-800 text-sm transition">↓</button>
+              <button type="button" data-side="player" data-move="right" class="move-btn h-10 rounded-lg bg-slate-100 hover:bg-blue-100 active:bg-blue-200 border border-slate-300 font-bold text-slate-800 text-sm transition">→</button>
+            </div>
+          </div>
+
+          <!-- 人間同士用（2P） -->
+          <div id="pad-pvp" class="hidden flex-col sm:flex-row items-center justify-around gap-4">
+            <div class="flex flex-col items-center gap-1.5">
+              <div class="text-xs font-bold text-blue-700">P1（青）: WASD</div>
+              <div class="grid grid-cols-3 gap-1.5 w-36" role="group" aria-label="P1 移動ボタン">
+                <div></div>
+                <button type="button" data-side="player" data-move="up" class="move-btn h-9 rounded-lg bg-blue-50 hover:bg-blue-100 active:bg-blue-200 border border-blue-300 font-bold text-blue-900 text-xs transition">W / ↑</button>
+                <div></div>
+                <button type="button" data-side="player" data-move="left" class="move-btn h-9 rounded-lg bg-blue-50 hover:bg-blue-100 active:bg-blue-200 border border-blue-300 font-bold text-blue-900 text-xs transition">A / ←</button>
+                <button type="button" data-side="player" data-move="down" class="move-btn h-9 rounded-lg bg-blue-50 hover:bg-blue-100 active:bg-blue-200 border border-blue-300 font-bold text-blue-900 text-xs transition">S / ↓</button>
+                <button type="button" data-side="player" data-move="right" class="move-btn h-9 rounded-lg bg-blue-50 hover:bg-blue-100 active:bg-blue-200 border border-blue-300 font-bold text-blue-900 text-xs transition">D / →</button>
+              </div>
+            </div>
+            <div class="text-[11px] text-slate-500 text-center">
+              両者が入力すると<br class="hidden sm:inline" />同時に1ターン進行
+            </div>
+            <div class="flex flex-col items-center gap-1.5">
+              <div class="text-xs font-bold text-amber-700">P2（橙）: 矢印キー</div>
+              <div class="grid grid-cols-3 gap-1.5 w-36" role="group" aria-label="P2 移動ボタン">
+                <div></div>
+                <button type="button" data-side="opponent" data-move="up" class="move-btn h-9 rounded-lg bg-amber-50 hover:bg-amber-100 active:bg-amber-200 border border-amber-300 font-bold text-amber-900 text-xs transition">↑</button>
+                <div></div>
+                <button type="button" data-side="opponent" data-move="left" class="move-btn h-9 rounded-lg bg-amber-50 hover:bg-amber-100 active:bg-amber-200 border border-amber-300 font-bold text-amber-900 text-xs transition">←</button>
+                <button type="button" data-side="opponent" data-move="down" class="move-btn h-9 rounded-lg bg-amber-50 hover:bg-amber-100 active:bg-amber-200 border border-amber-300 font-bold text-amber-900 text-xs transition">↓</button>
+                <button type="button" data-side="opponent" data-move="right" class="move-btn h-9 rounded-lg bg-amber-50 hover:bg-amber-100 active:bg-amber-200 border border-amber-300 font-bold text-amber-900 text-xs transition">→</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- 右カラム：操作・ステータス・ログ・セルフテスト -->
+      <div class="lg:col-span-5 flex flex-col gap-4">
+        <!-- シードと盤面操作 -->
+        <section class="bg-white rounded-2xl border border-slate-200 shadow-sm p-4">
+          <h2 class="text-sm font-bold text-slate-800 mb-3">対局コントロール</h2>
+          <div class="flex flex-col gap-3">
+            <!-- 対戦モード切替 -->
+            <div>
+              <span class="block text-xs font-semibold text-slate-600 mb-1">対戦モード</span>
+              <div class="grid grid-cols-2 gap-1.5 p-1 bg-slate-100 rounded-lg" role="radiogroup" aria-label="対戦モード">
+                <button
+                  id="mode-ai-btn"
+                  type="button"
+                  class="px-3 py-1.5 rounded-md text-xs font-bold transition bg-white text-slate-900 shadow-sm"
+                >
+                  対AI戦（1人）
+                </button>
+                <button
+                  id="mode-pvp-btn"
+                  type="button"
+                  class="px-3 py-1.5 rounded-md text-xs font-bold transition text-slate-600 hover:text-slate-900"
+                >
+                  人間同士（2P）
+                </button>
+              </div>
+            </div>
+
+            <!-- AIアルゴリズム切替（対AI戦のみ表示） -->
+            <div id="ai-profile-section">
+              <span class="block text-xs font-semibold text-slate-600 mb-1">相手AIアルゴリズム</span>
+              <div class="grid grid-cols-3 gap-1.5 p-1 bg-slate-100 rounded-lg" role="radiogroup" aria-label="相手AIアルゴリズム">
+                <button
+                  id="ai-aggressive-btn"
+                  type="button"
+                  class="px-2 py-1.5 rounded-md text-xs font-bold transition bg-white text-slate-900 shadow-sm"
+                >
+                  積極・圧力型（強）
+                </button>
+                <button
+                  id="ai-aggressive-v2-btn"
+                  type="button"
+                  class="px-2 py-1.5 rounded-md text-xs font-bold transition text-slate-600 hover:text-slate-900"
+                >
+                  積極・圧力型 ver2
+                </button>
+                <button
+                  id="ai-simple-btn"
+                  type="button"
+                  class="px-2 py-1.5 rounded-md text-xs font-bold transition text-slate-600 hover:text-slate-900"
+                >
+                  単純（元仕様）
+                </button>
+              </div>
+            </div>
+
+            <div>
+              <label for="seed-input" class="block text-xs font-semibold text-slate-600 mb-1">乱数シード（同じシードで同じ初期配置・餌出現）</label>
+              <div class="flex gap-2">
+                <input
+                  id="seed-input"
+                  type="text"
+                  value="ou-pbl-2026"
+                  class="flex-1 min-w-0 rounded-lg border border-slate-300 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
+                  placeholder="任意の文字列または数値"
+                />
+                <button
+                  id="random-seed-btn"
+                  type="button"
+                  class="px-3 py-2 rounded-lg border border-slate-300 bg-slate-50 hover:bg-slate-100 text-xs font-semibold text-slate-700 shrink-0 transition"
+                  title="ランダムなシードを生成して初期化"
+                >
+                  ランダム
+                </button>
+              </div>
+            </div>
+            <div class="grid grid-cols-2 gap-2">
+              <button
+                id="reset-btn"
+                type="button"
+                class="px-4 py-2.5 rounded-lg bg-slate-900 hover:bg-slate-800 active:bg-slate-950 text-white text-sm font-semibold transition"
+              >
+                初期化
+              </button>
+              <button
+                id="undo-btn"
+                type="button"
+                disabled
+                class="px-4 py-2.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 disabled:opacity-40 disabled:cursor-not-allowed text-slate-800 text-sm font-semibold transition"
+              >
+                1手戻す
+              </button>
+            </div>
+          </div>
+        </section>
+
+        <!-- 両者のステータス -->
+        <section class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-1 gap-3">
+          <!-- プレイヤー -->
+          <div id="player-card" class="bg-white rounded-2xl border-2 border-blue-200 shadow-sm p-4">
+            <div class="flex items-center justify-between mb-2">
+              <div class="flex items-center gap-2">
+                <span class="w-3 h-3 rounded-full bg-blue-600"></span>
+                <h3 id="player-card-title" class="font-bold text-slate-900 text-sm">プレイヤー</h3>
+              </div>
+              <div class="flex items-center gap-1.5">
+                <span id="player-pending-badge" class="hidden text-[11px] font-bold px-2 py-0.5 rounded-full bg-slate-100 text-slate-600">入力待ち</span>
+                <span id="player-alive-badge" class="text-xs font-bold px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800">生存</span>
+              </div>
+            </div>
+            <!-- 体力バー -->
+            <div class="mb-2.5">
+              <div class="flex justify-between text-xs mb-1">
+                <span class="text-slate-600">体力</span>
+                <span id="player-health" class="font-bold text-slate-900 tabular-nums">100 / 100</span>
+              </div>
+              <div class="w-full h-2.5 bg-slate-100 rounded-full overflow-hidden">
+                <div id="player-health-bar" class="h-full bg-blue-600 transition-all duration-150" style="width: 100%;"></div>
+              </div>
+            </div>
+            <div class="grid grid-cols-3 gap-2 text-xs bg-slate-50 rounded-lg p-2">
+              <div>
+                <div class="text-slate-500">体長</div>
+                <div id="player-length" class="font-bold text-slate-900 text-sm tabular-nums">3</div>
+              </div>
+              <div>
+                <div class="text-slate-500">直前の手</div>
+                <div id="player-last-move" class="font-bold text-slate-900 text-sm">-</div>
+              </div>
+              <div>
+                <div class="text-slate-500">頭座標</div>
+                <div id="player-head" class="font-bold text-slate-900 text-sm tabular-nums">(0,0)</div>
+              </div>
+            </div>
+            <div id="player-death-reason" class="mt-2 text-xs text-rose-600 font-semibold hidden"></div>
+          </div>
+
+          <!-- 相手AI -->
+          <div id="opponent-card" class="bg-white rounded-2xl border-2 border-amber-200 shadow-sm p-4">
+            <div class="flex items-center justify-between mb-2">
+              <div class="flex items-center gap-2">
+                <span class="w-3 h-3 rounded-full bg-amber-500"></span>
+                <h3 id="opponent-card-title" class="font-bold text-slate-900 text-sm">相手（単純アルゴリズム）</h3>
+              </div>
+              <div class="flex items-center gap-1.5">
+                <span id="opponent-pending-badge" class="hidden text-[11px] font-bold px-2 py-0.5 rounded-full bg-slate-100 text-slate-600">入力待ち</span>
+                <span id="opponent-alive-badge" class="text-xs font-bold px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800">生存</span>
+              </div>
+            </div>
+            <!-- 体力バー -->
+            <div class="mb-2.5">
+              <div class="flex justify-between text-xs mb-1">
+                <span class="text-slate-600">体力</span>
+                <span id="opponent-health" class="font-bold text-slate-900 tabular-nums">100 / 100</span>
+              </div>
+              <div class="w-full h-2.5 bg-slate-100 rounded-full overflow-hidden">
+                <div id="opponent-health-bar" class="h-full bg-amber-500 transition-all duration-150" style="width: 100%;"></div>
+              </div>
+            </div>
+            <div class="grid grid-cols-3 gap-2 text-xs bg-slate-50 rounded-lg p-2">
+              <div>
+                <div class="text-slate-500">体長</div>
+                <div id="opponent-length" class="font-bold text-slate-900 text-sm tabular-nums">3</div>
+              </div>
+              <div>
+                <div class="text-slate-500">直前の手</div>
+                <div id="opponent-last-move" class="font-bold text-slate-900 text-sm">-</div>
+              </div>
+              <div>
+                <div class="text-slate-500">頭座標</div>
+                <div id="opponent-head" class="font-bold text-slate-900 text-sm tabular-nums">(0,0)</div>
+              </div>
+            </div>
+            <div id="opponent-death-reason" class="mt-2 text-xs text-rose-600 font-semibold hidden"></div>
+          </div>
+        </section>
+
+        <!-- ターン履歴ログ -->
+        <section class="bg-white rounded-2xl border border-slate-200 shadow-sm p-4">
+          <div class="flex items-center justify-between mb-2">
+            <h2 class="text-sm font-bold text-slate-800">ターン履歴</h2>
+            <span class="text-[11px] text-slate-500">最新が上</span>
+          </div>
+          <div id="log-container" class="h-36 overflow-y-auto text-xs space-y-1.5 pr-1 font-mono bg-slate-50 rounded-lg p-2 border border-slate-100">
+            <div class="text-slate-400">まだターンは進んでいません。</div>
+          </div>
+        </section>
+
+        <!-- 内蔵ルール検証（完成条件セルフテスト） -->
+        <section class="bg-white rounded-2xl border border-slate-200 shadow-sm p-4">
+          <div class="flex items-center justify-between mb-2">
+            <h2 class="text-sm font-bold text-slate-800">判定ロジック検証（セルフテスト）</h2>
+            <button
+              id="run-tests-btn"
+              type="button"
+              class="px-2.5 py-1 rounded-md bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-semibold transition"
+            >
+              再実行
+            </button>
+          </div>
+          <ul id="test-results" class="text-xs space-y-1 text-slate-700"></ul>
+        </section>
+      </div>
+    </main>
+  </div>
+
+  <script>
+    'use strict';
+
+    // =========================================================================
+    // 定数定義
+    // =========================================================================
+    const BOARD_SIZE = 11;
+    const INITIAL_HEALTH = 100;
+    const INITIAL_LENGTH = 3;
+    const VALID_MOVES = ['up', 'down', 'left', 'right'];
+
+    const MOVE_DELTAS = {
+      up:    { x: 0,  y: 1  },
+      down:  { x: 0,  y: -1 },
+      left:  { x: -1, y: 0  },
+      right: { x: 1,  y: 0  }
+    };
+
+    const MOVE_LABELS_JA = {
+      up:    '上 (up)',
+      down:  '下 (down)',
+      left:  '左 (left)',
+      right: '右 (right)'
+    };
+
+    const DEATH_REASON_LABELS = {
+      starvation: '体力切れ（体力0以下）',
+      wall:       '壁衝突（盤外に出た）',
+      self:       '自己衝突（自分の体に当たった）',
+      body:       '相手体衝突（相手の体に当たった）',
+      head:       '頭同士の衝突（相手と同じマスに入った）'
+    };
+
+    // =========================================================================
+    // 決定論的乱数生成器 (xmur3 ハッシュ + Mulberry32)
+    // =========================================================================
+    function hashSeedString(seedStr) {
+      let h = 1779033703 ^ seedStr.length;
+      for (let i = 0; i < seedStr.length; i++) {
+        h = Math.imul(h ^ seedStr.charCodeAt(i), 3432918353);
+        h = (h << 13) | (h >>> 19);
+      }
+      h = Math.imul(h ^ (h >>> 16), 2246822507);
+      h = Math.imul(h ^ (h >>> 13), 3266489909);
+      return (h ^ (h >>> 16)) >>> 0;
+    }
+
+    class SeededRNG {
+      constructor(seedOrState, isRawState = false) {
+        if (isRawState) {
+          this.state = seedOrState >>> 0;
+        } else {
+          this.state = hashSeedString(String(seedOrState));
+        }
+      }
+
+      // 0 以上 1 未満の一様乱数 (Mulberry32)
+      nextFloat() {
+        let t = (this.state += 0x6D2B79F5);
+        t = Math.imul(t ^ (t >>> 15), t | 1);
+        t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+        return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+      }
+
+      // 0 以上 n 未満の整数一様乱数
+      randomInt(n) {
+        if (n <= 0) {
+          throw new Error('randomInt の引数 n は正の整数である必要があります');
+        }
+        return Math.floor(this.nextFloat() * n);
+      }
+
+      // Fisher-Yates シャッフル（新しい配列を返す）
+      shuffle(array) {
+        const result = array.slice();
+        for (let i = result.length - 1; i > 0; i--) {
+          const j = this.randomInt(i + 1);
+          const tmp = result[i];
+          result[i] = result[j];
+          result[j] = tmp;
+        }
+        return result;
+      }
+
+      clone() {
+        return new SeededRNG(this.state, true);
+      }
+    }
+
+    // =========================================================================
+    // 座標ユーティリティ
+    // =========================================================================
+    function samePoint(a, b) {
+      return a.x === b.x && a.y === b.y;
+    }
+
+    function inBounds(p) {
+      return p.x >= 0 && p.x < BOARD_SIZE && p.y >= 0 && p.y < BOARD_SIZE;
+    }
+
+    function addDelta(p, move) {
+      const d = MOVE_DELTAS[move];
+      return { x: p.x + d.x, y: p.y + d.y };
+    }
+
+    function manhattan(a, b) {
+      return Math.abs(a.x - b.x) + Math.abs(a.y - b.y);
+    }
+
+    function isCornerOfBoard(p) {
+      return (p.x === 0 || p.x === BOARD_SIZE - 1) && (p.y === 0 || p.y === BOARD_SIZE - 1);
+    }
+
+    function cloneState(state) {
+      return {
+        turn: state.turn,
+        status: state.status, // 'playing' | 'player_win' | 'opponent_win' | 'draw'
+        resultSummary: state.resultSummary,
+        food: state.food.map(f => ({ x: f.x, y: f.y })),
+        snakes: state.snakes.map(s => ({
+          id: s.id,
+          name: s.name,
+          health: s.health,
+          body: s.body.map(p => ({ x: p.x, y: p.y })),
+          alive: s.alive,
+          lastMove: s.lastMove,
+          deathReason: s.deathReason,
+          deathTurn: s.deathTurn
+        })),
+        logs: state.logs.slice()
+      };
+    }
+
+    // =========================================================================
+    // 初期配置生成（公式 11x11 Standard ルール準拠）
+    // =========================================================================
+    function createInitialGame(seed) {
+      const rng = new SeededRNG(seed);
+
+      // 11x11 の蛇の候補点：角と辺の中央
+      const corners = [
+        { x: 1, y: 1 },
+        { x: 1, y: 9 },
+        { x: 9, y: 1 },
+        { x: 9, y: 9 }
+      ];
+      const cardinals = [
+        { x: 1, y: 5 },
+        { x: 5, y: 1 },
+        { x: 5, y: 9 },
+        { x: 9, y: 5 }
+      ];
+
+      const shuffledCorners = rng.shuffle(corners);
+      const shuffledCardinals = rng.shuffle(cardinals);
+
+      const startPoints = rng.randomInt(2) === 0
+        ? shuffledCorners.concat(shuffledCardinals)
+        : shuffledCardinals.concat(shuffledCorners);
+
+      const playerStart = startPoints[0];
+      const opponentStart = startPoints[1];
+
+      // Coiled start: 同じマスを3回繰り返した配列（先頭が頭）
+      const makeCoiledBody = (p) => [
+        { x: p.x, y: p.y },
+        { x: p.x, y: p.y },
+        { x: p.x, y: p.y }
+      ];
+
+      const snakes = [
+        {
+          id: 'player',
+          name: 'プレイヤー',
+          health: INITIAL_HEALTH,
+          body: makeCoiledBody(playerStart),
+          alive: true,
+          lastMove: null,
+          deathReason: null,
+          deathTurn: null
+        },
+        {
+          id: 'opponent',
+          name: '相手',
+          health: INITIAL_HEALTH,
+          body: makeCoiledBody(opponentStart),
+          alive: true,
+          lastMove: null,
+          deathReason: null,
+          deathTurn: null
+        }
+      ];
+
+      // 初期餌の配置：各蛇について1個 + 最後に中央 (5,5)
+      const food = [];
+      const center = { x: 5, y: 5 };
+
+      for (const snake of snakes) {
+        const head = snake.body[0];
+        const diagOffsets = [
+          { x: -1, y: -1 },
+          { x: -1, y: 1 },
+          { x: 1, y: -1 },
+          { x: 1, y: 1 }
+        ];
+
+        const headDistX = Math.abs(head.x - center.x);
+        const headDistY = Math.abs(head.y - center.y);
+
+        const candidates = [];
+        for (const off of diagOffsets) {
+          const p = { x: head.x + off.x, y: head.y + off.y };
+          if (!inBounds(p)) continue;
+          if (samePoint(p, center)) continue;
+          if (food.some(f => samePoint(f, p))) continue;
+          if (isCornerOfBoard(p)) continue;
+          // 中央より外側へ、x か y の少なくとも一方で頭より離れている
+          const distX = Math.abs(p.x - center.x);
+          const distY = Math.abs(p.y - center.y);
+          if (!(distX > headDistX || distY > headDistY)) continue;
+          candidates.push(p);
+        }
+
+        if (candidates.length > 0) {
+          const chosen = candidates[rng.randomInt(candidates.length)];
+          food.push(chosen);
+        }
+      }
+
+      // 最後に中央 (5,5) を置く
+      if (!food.some(f => samePoint(f, center))) {
+        food.push({ x: center.x, y: center.y });
+      }
+
+      const state = {
+        turn: 0,
+        status: 'playing',
+        resultSummary: '対局中：矢印キーまたは WASD で1ターン進みます。',
+        food,
+        snakes,
+        logs: [`[T0] 初期化 (seed: ${seed}) / プレイヤー (${playerStart.x},${playerStart.y}), 相手 (${opponentStart.x},${opponentStart.y})`]
+      };
+
+      return { state, rng };
+    }
+
+    // =========================================================================
+    // 進行方向の正規化（無効な手の場合のフォールバック）
+    // =========================================================================
+    function resolveDirection(move, snake) {
+      if (VALID_MOVES.includes(move)) {
+        return move;
+      }
+      // 体の先頭2点が異なるなら、首から頭への向き（直前の進行方向）を使う
+      if (snake.body.length >= 2 && !samePoint(snake.body[0], snake.body[1])) {
+        const dx = snake.body[0].x - snake.body[1].x;
+        const dy = snake.body[0].y - snake.body[1].y;
+        if (dx === 1 && dy === 0) return 'right';
+        if (dx === -1 && dy === 0) return 'left';
+        if (dx === 0 && dy === 1) return 'up';
+        if (dx === 0 && dy === -1) return 'down';
+      }
+      // 直前の進行方向が記録されていれば使う
+      if (VALID_MOVES.includes(snake.lastMove)) {
+        return snake.lastMove;
+      }
+      // 体の先頭2点が同じマスで直前方向がない場合は up
+      return 'up';
+    }
+
+    // =========================================================================
+    // 相手のアルゴリズム（適用前の盤面のみを参照）
+    // =========================================================================
+    function chooseOpponentMove(state, rng) {
+      const mySnake = state.snakes[1];
+      const oppSnake = state.snakes[0];
+      const myHead = mySnake.body[0];
+      const oppHead = oppSnake.body[0];
+
+      // 相手（プレイヤー）が今ターン餌を食べるかどうかの簡易判定：相手の頭の隣に餌があるか
+      const oppAdjacentToFood = VALID_MOVES.some(dir => {
+        const adj = addDelta(oppHead, dir);
+        return state.food.some(f => samePoint(f, adj));
+      });
+
+      // 手順1：4方向のうち、壁・自分の体・相手の体に当たらない手を候補にする
+      // 自分と相手の尾は、その蛇が今ターン餌を食べない場合だけ空きとして扱う
+      const oppObstacles = oppAdjacentToFood
+        ? oppSnake.body
+        : oppSnake.body.slice(0, oppSnake.body.length - 1);
+
+      const step1Candidates = [];
+      for (const dir of VALID_MOVES) {
+        const nextPos = addDelta(myHead, dir);
+
+        // 壁判定
+        if (!inBounds(nextPos)) continue;
+
+        // 自分がこの手で今ターン餌を食べるかどうか
+        const myWillEat = state.food.some(f => samePoint(f, nextPos));
+        const myObstacles = myWillEat
+          ? mySnake.body
+          : mySnake.body.slice(0, mySnake.body.length - 1);
+
+        // 自分の体との衝突チェック
+        if (myObstacles.some(seg => samePoint(seg, nextPos))) continue;
+
+        // 相手の体との衝突チェック
+        if (oppObstacles.some(seg => samePoint(seg, nextPos))) continue;
+
+        step1Candidates.push(dir);
+      }
+
+      // 手順5：手順1の候補がなければ、4方向から randomInt で1つ選ぶ
+      if (step1Candidates.length === 0) {
+        return VALID_MOVES[rng.randomInt(VALID_MOVES.length)];
+      }
+
+      // 手順2：移動先が相手の頭の上下左右である手は、自分の体長が相手より長いときだけ残す
+      let candidates = step1Candidates.filter(dir => {
+        const nextPos = addDelta(myHead, dir);
+        const isAdjacentToOppHead = manhattan(nextPos, oppHead) === 1;
+        if (isAdjacentToOppHead) {
+          return mySnake.body.length > oppSnake.body.length;
+        }
+        return true;
+      });
+
+      // 残った手がなければ、手順1の候補へ戻す
+      if (candidates.length === 0) {
+        candidates = step1Candidates.slice();
+      }
+
+      // 手順3：自分の体力が30以下なら、餌を優先する
+      if (mySnake.health <= 30 && state.food.length > 0) {
+        // 移動先に餌がある手を優先
+        const foodDirectMoves = candidates.filter(dir => {
+          const nextPos = addDelta(myHead, dir);
+          return state.food.some(f => samePoint(f, nextPos));
+        });
+
+        if (foodDirectMoves.length > 0) {
+          candidates = foodDirectMoves;
+        } else {
+          // いずれかの餌までのマンハッタン距離が減る手を優先
+          const closerMoves = candidates.filter(dir => {
+            const nextPos = addDelta(myHead, dir);
+            return state.food.some(f => manhattan(nextPos, f) < manhattan(myHead, f));
+          });
+          if (closerMoves.length > 0) {
+            candidates = closerMoves;
+          }
+        }
+      }
+
+      // 手順4：同点の候補が複数あれば randomInt で1つ選ぶ
+      if (candidates.length === 1) {
+        return candidates[0];
+      }
+      return candidates[rng.randomInt(candidates.length)];
+    }
+
+    // =========================================================================
+    // 相手のアルゴリズム（積極・圧力型：早期餌回収・袋小路回避・領域支配）
+    // 適用前の盤面のみを参照し、決定論的 RNG でタイブレークする
+    // =========================================================================
+    function bfsDistances(start, blockedSet) {
+      const dist = new Int16Array(BOARD_SIZE * BOARD_SIZE);
+      dist.fill(-1);
+      if (!inBounds(start)) return { dist, count: 0 };
+
+      const queue = [start.y * BOARD_SIZE + start.x];
+      dist[queue[0]] = 0;
+      let head = 0;
+
+      while (head < queue.length) {
+        const idx = queue[head++];
+        const x = idx % BOARD_SIZE;
+        const y = (idx - x) / BOARD_SIZE;
+        const nextDist = dist[idx] + 1;
+
+        // 4近傍を探索
+        const neighbors = [
+          [x, y + 1],
+          [x, y - 1],
+          [x - 1, y],
+          [x + 1, y]
+        ];
+        for (let i = 0; i < 4; i++) {
+          const nx = neighbors[i][0];
+          const ny = neighbors[i][1];
+          if (nx < 0 || nx >= BOARD_SIZE || ny < 0 || ny >= BOARD_SIZE) continue;
+          const nIdx = ny * BOARD_SIZE + nx;
+          if (dist[nIdx] !== -1 || blockedSet.has(nIdx)) continue;
+          dist[nIdx] = nextDist;
+          queue.push(nIdx);
+        }
+      }
+
+      return { dist, count: queue.length };
+    }
+
+    function chooseAggressiveOpponentMove(state, rng) {
+      const mySnake = state.snakes[1];
+      const oppSnake = state.snakes[0];
+      const myHead = mySnake.body[0];
+      const oppHead = oppSnake.body[0];
+      const myLen = mySnake.body.length;
+      const oppLen = oppSnake.body.length;
+
+      // 相手が今ターン餌を食べる可能性（頭の隣に餌があるか）
+      const oppAdjacentToFood = VALID_MOVES.some(dir => {
+        const adj = addDelta(oppHead, dir);
+        return state.food.some(f => samePoint(f, adj));
+      });
+
+      const oppObstacles = oppAdjacentToFood
+        ? oppSnake.body
+        : oppSnake.body.slice(0, oppSnake.body.length - 1);
+
+      // 1. まず即死しない合法手を抽出
+      const safeMoves = [];
+      for (const dir of VALID_MOVES) {
+        const nextPos = addDelta(myHead, dir);
+        if (!inBounds(nextPos)) continue;
+
+        const myWillEat = state.food.some(f => samePoint(f, nextPos));
+        const myObstacles = myWillEat
+          ? mySnake.body
+          : mySnake.body.slice(0, mySnake.body.length - 1);
+
+        if (myObstacles.some(seg => samePoint(seg, nextPos))) continue;
+        if (oppObstacles.some(seg => samePoint(seg, nextPos))) continue;
+
+        safeMoves.push({ dir, nextPos, myWillEat });
+      }
+
+      if (safeMoves.length === 0) {
+        return VALID_MOVES[rng.randomInt(VALID_MOVES.length)];
+      }
+
+      // 各合法手をスコアリング
+      let bestScore = -Infinity;
+      let bestMoves = [];
+
+      for (const cand of safeMoves) {
+        const { dir, nextPos, myWillEat } = cand;
+        let score = 0;
+
+        // 1ターン後の想定障害物セットを作成（Flood Fill & Voronoi 用）
+        const blocked = new Set();
+        const nextMyLen = myWillEat ? myLen + 1 : myLen;
+        const myBodyEnd = myWillEat ? myLen : myLen - 1;
+        for (let i = 0; i < myBodyEnd; i++) {
+          const s = mySnake.body[i];
+          if (inBounds(s)) blocked.add(s.y * BOARD_SIZE + s.x);
+        }
+        for (let i = 0; i < oppObstacles.length; i++) {
+          const s = oppObstacles[i];
+          if (inBounds(s)) blocked.add(s.y * BOARD_SIZE + s.x);
+        }
+
+        // 移動先自体は始点として通行可能にする
+        const startIdx = nextPos.y * BOARD_SIZE + nextPos.x;
+        blocked.delete(startIdx);
+
+        // (A) 到達可能空間（Flood Fill）による袋小路回避
+        const myBfs = bfsDistances(nextPos, blocked);
+        const reachable = myBfs.count;
+
+        if (reachable < nextMyLen) {
+          // 自分の体長より狭い空間は閉じ込められやすいので大きく減点
+          score -= 800 - reachable * 20;
+        } else {
+          score += Math.min(reachable, 40) * 1.5;
+        }
+
+        // (B) 簡易 Voronoi（相手より先に到達できるマス数の差で圧力を評価）
+        const oppBlocked = new Set(blocked);
+        oppBlocked.add(startIdx);
+        oppBlocked.delete(oppHead.y * BOARD_SIZE + oppHead.x);
+        const oppBfs = bfsDistances(oppHead, oppBlocked);
+
+        let myArea = 0;
+        let oppArea = 0;
+        for (let idx = 0; idx < BOARD_SIZE * BOARD_SIZE; idx++) {
+          const md = myBfs.dist[idx];
+          const od = oppBfs.dist[idx];
+          if (md === -1 && od === -1) continue;
+          if (md !== -1 && (od === -1 || md < od)) {
+            myArea++;
+          } else if (od !== -1 && (md === -1 || od < md)) {
+            oppArea++;
+          } else if (md !== -1 && md === od) {
+            // 同時到達マスは体長が長い方に有利
+            if (myLen > oppLen) myArea += 0.5;
+            else if (myLen < oppLen) oppArea += 0.5;
+          }
+        }
+        // 相手の可動域を削り、自分の支配領域を広げる手に加点（餌回収を妨げない係数）
+        score += (myArea - oppArea) * 1.5;
+
+        // (C) 相手の頭への隣接（頭同士の衝突リスク vs 圧力）
+        const distToOppHead = manhattan(nextPos, oppHead);
+        if (distToOppHead === 1) {
+          if (myLen > oppLen) {
+            // こちらが長いので頭衝突で勝てる＝強力な圧力
+            score += reachable >= nextMyLen ? 90 : 10;
+          } else {
+            // 同長以下での頭衝突は死亡リスク大なので強く回避
+            score -= 500;
+          }
+        } else if (myLen > oppLen && distToOppHead <= 4) {
+          // 長いときは適度に距離を詰めて圧力をかける
+          score += (5 - distToOppHead) * 10;
+        }
+
+        // (D) 積極的な餌回収（相手より長くても常に最短で取りにいく）
+        if (state.food.length > 0) {
+          const hungry = mySnake.health <= 35;
+          const behindOrEven = myLen <= oppLen;
+          // 1歩近づくごとの重み（Voronoiの1歩変動より大きくし、確実に餌へ向かわせる）
+          const stepWeight = hungry ? 75 : (behindOrEven ? 55 : 42);
+
+          if (myWillEat) {
+            // 距離0の基準スコア + 即時獲得ボーナスで、目の前の餌を絶対にスルーしない
+            const eatBonus = hungry ? 300 : 180;
+            score += 22 * stepWeight * 1.4 + eatBonus;
+          } else {
+            let bestFoodScore = -Infinity;
+            for (const f of state.food) {
+              const fIdx = f.y * BOARD_SIZE + f.x;
+              const dMe = myBfs.dist[fIdx];
+              if (dMe === -1) continue;
+              const dOpp = oppBfs.dist[fIdx];
+              // 自分が相手より早く着ける餌を優先（相手より長いなら同着でも奪える）
+              const canWinFood = dOpp === -1 || dMe < dOpp || (dMe === dOpp && myLen > oppLen);
+              const bonus = canWinFood ? 1.35 : 0.75;
+              const fScore = (22 - dMe) * stepWeight * bonus;
+              if (fScore > bestFoodScore) {
+                bestFoodScore = fScore;
+              }
+            }
+            if (bestFoodScore > -Infinity) {
+              score += bestFoodScore;
+            }
+          }
+        }
+
+        // (E) 中央制圧＆壁際回避の軽いバイアス
+        const centerDist = Math.abs(nextPos.x - 5) + Math.abs(nextPos.y - 5);
+        score += (10 - centerDist) * 1.0;
+
+        // 次のターンの逃げ道数（自由度）も少し考慮
+        let exits = 0;
+        for (const d2 of VALID_MOVES) {
+          const p2 = addDelta(nextPos, d2);
+          if (inBounds(p2) && !blocked.has(p2.y * BOARD_SIZE + p2.x)) {
+            exits++;
+          }
+        }
+        score += exits * 4;
+
+        if (score > bestScore + 1e-6) {
+          bestScore = score;
+          bestMoves = [dir];
+        } else if (Math.abs(score - bestScore) <= 1e-6) {
+          bestMoves.push(dir);
+        }
+      }
+
+      if (bestMoves.length === 1) {
+        return bestMoves[0];
+      }
+      return bestMoves[rng.randomInt(bestMoves.length)];
+    }
+
+    // =========================================================================
+    // 相手のアルゴリズム（積極・圧力型 ver2：支配餌数・接戦餌優先・2手先読み Minimax）
+    // =========================================================================
+    const AI_V2_SEARCH_DEPTH = 2;
+    const AI_V2_TIME_LIMIT_MS = 150;
+
+    function getSafeMovesForSim(state, snakeIdx) {
+      const me = state.snakes[snakeIdx];
+      const opp = state.snakes[snakeIdx === 0 ? 1 : 0];
+      if (!me || !me.alive || me.body.length === 0) return [];
+
+      const myHead = me.body[0];
+      const oppAlive = opp && opp.alive && opp.body.length > 0;
+      let oppObstacles = [];
+      if (oppAlive) {
+        const oppHead = opp.body[0];
+        const oppAdjFood = VALID_MOVES.some(dir => {
+          const adj = addDelta(oppHead, dir);
+          return state.food.some(f => samePoint(f, adj));
+        });
+        oppObstacles = oppAdjFood ? opp.body : opp.body.slice(0, opp.body.length - 1);
+      }
+
+      const safe = [];
+      for (const dir of VALID_MOVES) {
+        const nextPos = addDelta(myHead, dir);
+        if (!inBounds(nextPos)) continue;
+        const willEat = state.food.some(f => samePoint(f, nextPos));
+        const myObstacles = willEat ? me.body : me.body.slice(0, me.body.length - 1);
+        if (myObstacles.some(seg => samePoint(seg, nextPos))) continue;
+        if (oppObstacles.some(seg => samePoint(seg, nextPos))) continue;
+        safe.push(dir);
+      }
+      return safe;
+    }
+
+    function orderMovesCenter(state, snakeIdx, moves) {
+      if (moves.length <= 1) return moves;
+      const head = state.snakes[snakeIdx].body[0];
+      const center = Math.floor(BOARD_SIZE / 2);
+      return moves.slice().sort((a, b) => {
+        const pa = addDelta(head, a);
+        const pb = addDelta(head, b);
+        const da = Math.abs(pa.x - center) + Math.abs(pa.y - center);
+        const db = Math.abs(pb.x - center) + Math.abs(pb.y - center);
+        return da - db;
+      });
+    }
+
+    function stepSimTurnV2(prevState, oppMove, playerMove) {
+      const nextSnakes = prevState.snakes.map(s => ({
+        body: s.body.map(p => ({ x: p.x, y: p.y })),
+        health: s.health,
+        alive: s.alive,
+        lastMove: s.lastMove
+      }));
+      let nextFood = prevState.food.map(f => ({ x: f.x, y: f.y }));
+
+      const moves = [
+        resolveDirection(playerMove, nextSnakes[0]),
+        resolveDirection(oppMove, nextSnakes[1])
+      ];
+      const eatenIndices = new Set();
+
+      for (let i = 0; i < nextSnakes.length; i++) {
+        const snake = nextSnakes[i];
+        if (!snake.alive || snake.body.length === 0) continue;
+        snake.lastMove = moves[i];
+        const newHead = addDelta(snake.body[0], moves[i]);
+        snake.body.unshift(newHead);
+        snake.body.pop();
+        snake.health -= 1;
+
+        const foodIdx = nextFood.findIndex(f => samePoint(f, newHead));
+        if (foodIdx !== -1) {
+          snake.health = INITIAL_HEALTH;
+          const tail = snake.body[snake.body.length - 1];
+          snake.body.push({ x: tail.x, y: tail.y });
+          eatenIndices.add(foodIdx);
+        }
+      }
+
+      if (eatenIndices.size > 0) {
+        nextFood = nextFood.filter((_, idx) => !eatenIndices.has(idx));
+      }
+
+      const deaths = [false, false];
+      for (let i = 0; i < nextSnakes.length; i++) {
+        const s = nextSnakes[i];
+        if (!s.alive || s.body.length === 0) continue;
+        const head = s.body[0];
+        if (s.health <= 0 || !inBounds(head)) {
+          deaths[i] = true;
+          continue;
+        }
+        if (s.body.slice(1).some(seg => samePoint(seg, head))) {
+          deaths[i] = true;
+          continue;
+        }
+        const other = nextSnakes[i === 0 ? 1 : 0];
+        if (other && other.alive && other.body.length > 0) {
+          if (other.body.slice(1).some(seg => samePoint(seg, head))) {
+            deaths[i] = true;
+            continue;
+          }
+          if (samePoint(head, other.body[0]) && s.body.length <= other.body.length) {
+            deaths[i] = true;
+          }
+        }
+      }
+
+      for (let i = 0; i < deaths.length; i++) {
+        if (deaths[i]) nextSnakes[i].alive = false;
+      }
+
+      return { snakes: nextSnakes, food: nextFood };
+    }
+
+    function evaluateAiV2State(state, depthFromRoot) {
+      const mySnake = state.snakes[1];
+      const oppSnake = state.snakes[0];
+
+      if (!mySnake.alive) {
+        return -100000 + depthFromRoot * 50;
+      }
+      if (!oppSnake.alive) {
+        return 100000 - depthFromRoot * 50;
+      }
+
+      const myHead = mySnake.body[0];
+      const oppHead = oppSnake.body[0];
+      const myLen = mySnake.body.length;
+      const oppLen = oppSnake.body.length;
+
+      const blocked = new Set();
+      for (let i = 1; i < myLen; i++) {
+        const s = mySnake.body[i];
+        if (inBounds(s)) blocked.add(s.y * BOARD_SIZE + s.x);
+      }
+      for (let i = 1; i < oppLen; i++) {
+        const s = oppSnake.body[i];
+        if (inBounds(s)) blocked.add(s.y * BOARD_SIZE + s.x);
+      }
+
+      let score = 0;
+
+      // (A) Flood Fill による袋小路回避
+      const myBlocked = new Set(blocked);
+      myBlocked.delete(myHead.y * BOARD_SIZE + myHead.x);
+      if (inBounds(oppHead)) myBlocked.add(oppHead.y * BOARD_SIZE + oppHead.x);
+      const myBfs = bfsDistances(myHead, myBlocked);
+      const reachable = myBfs.count;
+
+      if (reachable < myLen) {
+        score -= 800 - reachable * 20;
+      } else {
+        score += Math.min(reachable, 40) * 1.5;
+      }
+
+      // (B) 簡易 Voronoi（支配マス数 + 支配餌数 + 体長リード）
+      const oppBlocked = new Set(blocked);
+      if (inBounds(myHead)) oppBlocked.add(myHead.y * BOARD_SIZE + myHead.x);
+      oppBlocked.delete(oppHead.y * BOARD_SIZE + oppHead.x);
+      const oppBfs = bfsDistances(oppHead, oppBlocked);
+
+      let myArea = 0;
+      let oppArea = 0;
+      for (let idx = 0; idx < BOARD_SIZE * BOARD_SIZE; idx++) {
+        const md = myBfs.dist[idx];
+        const od = oppBfs.dist[idx];
+        if (md === -1 && od === -1) continue;
+        if (md !== -1 && (od === -1 || md < od)) {
+          myArea += 1;
+        } else if (od !== -1 && (md === -1 || od < md)) {
+          oppArea += 1;
+        } else if (md !== -1 && md === od) {
+          if (myLen > oppLen) myArea += 0.5;
+          else if (myLen < oppLen) oppArea += 0.5;
+        }
+      }
+      score += (myArea - oppArea) * 1.5;
+
+      let myFoodArea = 0;
+      let oppFoodArea = 0;
+      for (const f of state.food) {
+        if (!inBounds(f)) continue;
+        const fIdx = f.y * BOARD_SIZE + f.x;
+        const dMe = myBfs.dist[fIdx];
+        const dOpp = oppBfs.dist[fIdx];
+        if (dMe === -1 && dOpp === -1) continue;
+        if (dMe !== -1 && (dOpp === -1 || dMe < dOpp || (dMe === dOpp && myLen > oppLen))) {
+          myFoodArea++;
+        } else if (dOpp !== -1 && (dMe === -1 || dOpp < dMe || (dMe === dOpp && myLen <= oppLen))) {
+          oppFoodArea++;
+        }
+      }
+      score += (myFoodArea - oppFoodArea) * 180;
+      score += (myLen - oppLen) * 120;
+
+      // (C) 頭同士の距離（衝突リスク vs 圧力）
+      const distToOppHead = manhattan(myHead, oppHead);
+      if (distToOppHead === 1) {
+        if (myLen > oppLen) {
+          score += reachable >= myLen ? 90 : 10;
+        } else {
+          score -= 500;
+        }
+      } else if (myLen > oppLen && distToOppHead <= 4) {
+        score += (5 - distToOppHead) * 10;
+      }
+
+      // (D) 安全餌は温存・接戦餌を優先
+      if (state.food.length > 0) {
+        const hungry = mySnake.health <= 35;
+        const behindOrEven = myLen <= oppLen;
+        const stepWeight = hungry ? 75 : (behindOrEven ? 55 : 42);
+        const baseDist = BOARD_SIZE * 2;
+
+        let bestFoodScore = -Infinity;
+        for (const f of state.food) {
+          if (!inBounds(f)) continue;
+          const fIdx = f.y * BOARD_SIZE + f.x;
+          const dMe = myBfs.dist[fIdx];
+          if (dMe === -1) continue;
+          const dOpp = oppBfs.dist[fIdx];
+
+          let bonus;
+          if (hungry || dOpp === -1) {
+            bonus = hungry ? 1.35 : 0.70;
+          } else {
+            const margin = dOpp - dMe;
+            if ((margin >= 0 && margin <= 3) || (margin === 0 && myLen > oppLen)) {
+              bonus = 1.65;
+            } else if (margin === 4) {
+              bonus = 1.20;
+            } else if (margin >= 5) {
+              bonus = 0.55;
+            } else {
+              bonus = 0.40;
+            }
+          }
+
+          const fScore = (baseDist - dMe) * stepWeight * bonus;
+          if (fScore > bestFoodScore) {
+            bestFoodScore = fScore;
+          }
+        }
+        if (bestFoodScore > -Infinity) {
+          score += bestFoodScore;
+        }
+      }
+
+      // (E) 中央制圧＆次の逃げ道数
+      const center = Math.floor(BOARD_SIZE / 2);
+      const centerDist = Math.abs(myHead.x - center) + Math.abs(myHead.y - center);
+      score += (center * 2 - centerDist) * 1.0;
+
+      let exits = 0;
+      for (const d2 of VALID_MOVES) {
+        const p2 = addDelta(myHead, d2);
+        if (inBounds(p2) && !myBlocked.has(p2.y * BOARD_SIZE + p2.x)) {
+          exits++;
+        }
+      }
+      score += exits * 4;
+
+      return score;
+    }
+
+    function minimaxAiV2(state, depth, maxDepth, alpha, beta, deadline) {
+      if (depth >= maxDepth || !state.snakes[1].alive || !state.snakes[0].alive) {
+        return evaluateAiV2State(state, depth);
+      }
+      if (performance.now() >= deadline) {
+        return evaluateAiV2State(state, depth);
+      }
+
+      let myMoves = orderMovesCenter(state, 1, getSafeMovesForSim(state, 1));
+      if (myMoves.length === 0) {
+        myMoves = [resolveDirection(null, state.snakes[1])];
+      }
+      let oppMoves = orderMovesCenter(state, 0, getSafeMovesForSim(state, 0));
+      if (oppMoves.length === 0) {
+        oppMoves = [resolveDirection(null, state.snakes[0])];
+      }
+
+      let bestVal = -Infinity;
+      for (const myMove of myMoves) {
+        let worstForMe = Infinity;
+        for (const oppMove of oppMoves) {
+          const nextState = stepSimTurnV2(state, myMove, oppMove);
+          const val = minimaxAiV2(nextState, depth + 1, maxDepth, alpha, beta, deadline);
+          if (val < worstForMe) worstForMe = val;
+          if (worstForMe <= alpha || performance.now() >= deadline) break;
+        }
+        if (worstForMe > bestVal) bestVal = worstForMe;
+        if (bestVal > alpha) alpha = bestVal;
+        if (alpha >= beta || performance.now() >= deadline) break;
+      }
+      return bestVal;
+    }
+
+    function chooseAggressiveV2OpponentMove(state, rng) {
+      const mySafeMoves = orderMovesCenter(state, 1, getSafeMovesForSim(state, 1));
+      if (mySafeMoves.length === 0) {
+        return VALID_MOVES[rng.randomInt(VALID_MOVES.length)];
+      }
+      if (mySafeMoves.length === 1) {
+        return mySafeMoves[0];
+      }
+
+      let oppSafeMoves = orderMovesCenter(state, 0, getSafeMovesForSim(state, 0));
+      if (oppSafeMoves.length === 0) {
+        oppSafeMoves = [resolveDirection(null, state.snakes[0])];
+      }
+
+      const deadline = performance.now() + AI_V2_TIME_LIMIT_MS;
+      let bestScore = -Infinity;
+      let bestMoves = [];
+      let alpha = -Infinity;
+      const beta = Infinity;
+
+      for (const myMove of mySafeMoves) {
+        let moveScore = Infinity;
+        for (const oppMove of oppSafeMoves) {
+          const nextState = stepSimTurnV2(state, myMove, oppMove);
+          const val = minimaxAiV2(nextState, 1, AI_V2_SEARCH_DEPTH, alpha, beta, deadline);
+          if (val < moveScore) moveScore = val;
+          if (moveScore <= alpha || performance.now() >= deadline) break;
+        }
+
+        if (moveScore > bestScore + 1e-6) {
+          bestScore = moveScore;
+          bestMoves = [myMove];
+        } else if (Math.abs(moveScore - bestScore) <= 1e-6) {
+          bestMoves.push(myMove);
+        }
+        if (bestScore > alpha) alpha = bestScore;
+      }
+
+      if (bestMoves.length === 0) {
+        return mySafeMoves[0];
+      }
+      if (bestMoves.length === 1) {
+        return bestMoves[0];
+      }
+      return bestMoves[rng.randomInt(bestMoves.length)];
+    }
+
+    // =========================================================================
+    // ターン後の餌追加（公式 standard ルール準拠）
+    // =========================================================================
+    function getAvailableFoodSquares(state) {
+      const occupied = new Set();
+      const keyOf = (x, y) => `${x},${y}`;
+
+      // 生存中の蛇の体と、頭の上下左右を除外対象にする
+      for (const snake of state.snakes) {
+        if (!snake.alive) continue;
+        for (const seg of snake.body) {
+          occupied.add(keyOf(seg.x, seg.y));
+        }
+        const head = snake.body[0];
+        for (const dir of VALID_MOVES) {
+          const adj = addDelta(head, dir);
+          if (inBounds(adj)) {
+            occupied.add(keyOf(adj.x, adj.y));
+          }
+        }
+      }
+
+      // 既存の餌を除外対象にする
+      for (const f of state.food) {
+        occupied.add(keyOf(f.x, f.y));
+      }
+
+      const empty = [];
+      for (let y = 0; y < BOARD_SIZE; y++) {
+        for (let x = 0; x < BOARD_SIZE; x++) {
+          if (!occupied.has(keyOf(x, y))) {
+            empty.push({ x, y });
+          }
+        }
+      }
+      return empty;
+    }
+
+    function spawnFoodAfterTurn(state, rng) {
+      const aliveCount = state.snakes.filter(s => s.alive).length;
+      if (aliveCount !== 2) {
+        return 0;
+      }
+
+      let toSpawn = 0;
+      if (state.food.length < 1) {
+        // 現在の餌が1個未満なら1個になるまで追加（15%判定は行わない）
+        toSpawn = 1 - state.food.length;
+      } else {
+        // 1個以上なら roll = 100 - randomInt(100) とし roll < 15 のときだけ1個追加（14/100）
+        const roll = 100 - rng.randomInt(100);
+        if (roll < 15) {
+          toSpawn = 1;
+        }
+      }
+
+      let spawned = 0;
+      for (let i = 0; i < toSpawn; i++) {
+        const candidates = getAvailableFoodSquares(state);
+        if (candidates.length === 0) break;
+        const chosen = candidates[rng.randomInt(candidates.length)];
+        state.food.push(chosen);
+        spawned++;
+      }
+      return spawned;
+    }
+
+    // =========================================================================
+    // 1ターンの解決エンジン
+    // explicitOpponentMove を渡すとテスト時や2P対戦時に相手の手を固定できる
+    // =========================================================================
+    function stepTurn(prevState, rawPlayerMove, rng, explicitOpponentMove = null, isPvp = false, aiMode = 'aggressive') {
+      if (prevState.status !== 'playing') {
+        return prevState;
+      }
+
+      // 適用前の盤面から相手の手を決定する
+      let rawOpponentMove;
+      if (explicitOpponentMove !== null) {
+        rawOpponentMove = explicitOpponentMove;
+      } else if (aiMode === 'aggressive_v2') {
+        rawOpponentMove = chooseAggressiveV2OpponentMove(prevState, rng);
+      } else if (aiMode === 'aggressive') {
+        rawOpponentMove = chooseAggressiveOpponentMove(prevState, rng);
+      } else {
+        rawOpponentMove = chooseOpponentMove(prevState, rng);
+      }
+
+      const nextState = cloneState(prevState);
+      nextState.turn += 1;
+
+      const moves = [
+        resolveDirection(rawPlayerMove, nextState.snakes[0]),
+        resolveDirection(rawOpponentMove, nextState.snakes[1])
+      ];
+
+      // 食べられた餌のインデックスを記録（全員の移動が終わってから消去）
+      const eatenFoodIndices = new Set();
+      const ateFlags = [false, false];
+
+      // 各生存中の蛇について、仕様の順番で体を更新する
+      for (let i = 0; i < nextState.snakes.length; i++) {
+        const snake = nextState.snakes[i];
+        if (!snake.alive) continue;
+
+        const move = moves[i];
+        snake.lastMove = move;
+
+        // 1. 選んだ方向に頭を1マス進めた点を、体の先頭へ追加する
+        const newHead = addDelta(snake.body[0], move);
+        snake.body.unshift(newHead);
+
+        // 2. 末尾を1つ取り除く
+        snake.body.pop();
+
+        // 3. 体力を1減らす
+        snake.health -= 1;
+
+        // 4. 新しい頭のマスに餌がある場合、体力を100にし、現在の末尾と同じ座標をもう1つ末尾へ追加
+        const foodIdx = nextState.food.findIndex(f => samePoint(f, newHead));
+        if (foodIdx !== -1) {
+          snake.health = INITIAL_HEALTH;
+          const tail = snake.body[snake.body.length - 1];
+          snake.body.push({ x: tail.x, y: tail.y });
+          eatenFoodIndices.add(foodIdx);
+          ateFlags[i] = true;
+        }
+      }
+
+      // 全員の移動が終わってから餌を盤面から消す
+      if (eatenFoodIndices.size > 0) {
+        nextState.food = nextState.food.filter((_, idx) => !eatenFoodIndices.has(idx));
+      }
+
+      // 死亡判定（このターンの判定が終わるまでは死亡した蛇の体も障害物として残す）
+      const deathReasons = [null, null];
+
+      for (let i = 0; i < nextState.snakes.length; i++) {
+        const snake = nextState.snakes[i];
+        const other = nextState.snakes[1 - i];
+        if (!snake.alive) continue;
+
+        const head = snake.body[0];
+
+        // 1. 体力が0以下
+        if (snake.health <= 0) {
+          deathReasons[i] = 'starvation';
+          continue;
+        }
+
+        // 2. 頭が盤外
+        if (!inBounds(head)) {
+          deathReasons[i] = 'wall';
+          continue;
+        }
+
+        // 3. 頭が自分の体の2番目以降と重なる
+        let hitSelf = false;
+        for (let k = 1; k < snake.body.length; k++) {
+          if (samePoint(head, snake.body[k])) {
+            hitSelf = true;
+            break;
+          }
+        }
+        if (hitSelf) {
+          deathReasons[i] = 'self';
+          continue;
+        }
+
+        // 4. 頭が相手の頭以外の体と重なる
+        let hitOtherBody = false;
+        for (let k = 1; k < other.body.length; k++) {
+          if (samePoint(head, other.body[k])) {
+            hitOtherBody = true;
+            break;
+          }
+        }
+        if (hitOtherBody) {
+          deathReasons[i] = 'body';
+          continue;
+        }
+
+        // 5. 両者の頭が同じマスにある
+        if (samePoint(head, other.body[0])) {
+          // 体の長さが相手より長い方だけ生き残り、短いまたは同じなら死亡
+          if (snake.body.length <= other.body.length) {
+            deathReasons[i] = 'head';
+            continue;
+          }
+        }
+      }
+
+      // 死亡結果を反映
+      for (let i = 0; i < nextState.snakes.length; i++) {
+        if (deathReasons[i] !== null) {
+          nextState.snakes[i].alive = false;
+          nextState.snakes[i].deathReason = deathReasons[i];
+          nextState.snakes[i].deathTurn = nextState.turn;
+        }
+      }
+
+      // 勝敗判定
+      const pAlive = nextState.snakes[0].alive;
+      const oAlive = nextState.snakes[1].alive;
+      const pLabel = isPvp ? 'プレイヤー1' : 'プレイヤー';
+      const oLabel = isPvp ? 'プレイヤー2' : '相手';
+      const pShort = isPvp ? 'P1' : 'P';
+      const oShort = isPvp ? 'P2' : 'AI';
+
+      if (!pAlive && !oAlive) {
+        nextState.status = 'draw';
+        nextState.resultSummary =
+          `引き分け（ターン${nextState.turn}）：${pLabel}＝${DEATH_REASON_LABELS[deathReasons[0]]} ／ ${oLabel}＝${DEATH_REASON_LABELS[deathReasons[1]]}`;
+      } else if (pAlive && !oAlive) {
+        nextState.status = 'player_win';
+        nextState.resultSummary =
+          `${pLabel}の勝ち（ターン${nextState.turn}）：${oLabel}が${DEATH_REASON_LABELS[deathReasons[1]]}`;
+      } else if (!pAlive && oAlive) {
+        nextState.status = 'opponent_win';
+        nextState.resultSummary =
+          `${oLabel}の勝ち（ターン${nextState.turn}）：${pLabel}が${DEATH_REASON_LABELS[deathReasons[0]]}`;
+      } else {
+        nextState.status = 'playing';
+        nextState.resultSummary = isPvp
+          ? `ターン${nextState.turn} 解決完了。P1（WASD）と P2（矢印キー）の入力を待っています。`
+          : `ターン${nextState.turn} 解決完了。次のキー入力を待っています。`;
+      }
+
+      // ターン後の餌追加（生存中の蛇が2体いるときだけ）
+      const spawnedCount = spawnFoodAfterTurn(nextState, rng);
+
+      // ターンログ記録
+      const notes = [];
+      if (ateFlags[0]) notes.push(`${pShort}餌`);
+      if (ateFlags[1]) notes.push(`${oShort}餌`);
+      if (spawnedCount > 0) notes.push(`餌+${spawnedCount}`);
+      if (!pAlive) notes.push(`${pShort}死(${deathReasons[0]})`);
+      if (!oAlive) notes.push(`${oShort}死(${deathReasons[1]})`);
+
+      const noteStr = notes.length > 0 ? ` [${notes.join(', ')}]` : '';
+      nextState.logs.unshift(`[T${nextState.turn}] ${pShort}:${moves[0]} / ${oShort}:${moves[1]}${noteStr}`);
+      if (nextState.logs.length > 80) {
+        nextState.logs.length = 80;
+      }
+
+      return nextState;
+    }
+
+    // =========================================================================
+    // アプリケーション状態と履歴管理（1手戻す・2P対戦対応）
+    // =========================================================================
+    let gameMode = 'ai'; // 'ai' | 'pvp'
+    let aiProfile = 'aggressive'; // 'aggressive' | 'aggressive_v2' | 'simple'
+    let currentState = null;
+    let currentRng = null;
+    let historyStack = []; // [{ state, rngState }]
+    let pendingMoves = { player: null, opponent: null };
+
+    function initGame(seed) {
+      const trimmed = String(seed).trim() || 'ou-pbl-2026';
+      const { state, rng } = createInitialGame(trimmed);
+      if (gameMode === 'pvp') {
+        state.resultSummary = '対局中：P1（WASD）と P2（矢印キー）の両方が入力すると同時に1ターン進みます。';
+        state.logs[0] = `[T0] 初期化 [2P対戦] (seed: ${trimmed}) / P1 (${state.snakes[0].body[0].x},${state.snakes[0].body[0].y}), P2 (${state.snakes[1].body[0].x},${state.snakes[1].body[0].y})`;
+      }
+      currentState = state;
+      currentRng = rng;
+      historyStack = [];
+      pendingMoves = { player: null, opponent: null };
+      updateUI();
+    }
+
+    function setGameMode(mode) {
+      if (mode !== 'ai' && mode !== 'pvp') return;
+      if (gameMode === mode) return;
+      gameMode = mode;
+      const seedVal = document.getElementById('seed-input').value;
+      initGame(seedVal);
+    }
+
+    function setAiProfile(profile) {
+      if (profile !== 'aggressive' && profile !== 'aggressive_v2' && profile !== 'simple') return;
+      if (aiProfile === profile) return;
+      aiProfile = profile;
+      updateUI();
+    }
+
+    function handleMoveInput(side, move) {
+      if (!currentState || currentState.status !== 'playing') {
+        return;
+      }
+
+      if (gameMode === 'ai') {
+        if (side !== 'player') return;
+        historyStack.push({
+          state: cloneState(currentState),
+          rngState: currentRng.state
+        });
+        currentState = stepTurn(currentState, move, currentRng, null, false, aiProfile);
+        updateUI();
+        return;
+      }
+
+      // 2P対戦モード：両者の入力が揃った時点で同時解決（片方のみ入力済みなら待機・変更可）
+      pendingMoves[side] = move;
+
+      if (pendingMoves.player !== null && pendingMoves.opponent !== null) {
+        const pMove = pendingMoves.player;
+        const oMove = pendingMoves.opponent;
+        pendingMoves = { player: null, opponent: null };
+
+        historyStack.push({
+          state: cloneState(currentState),
+          rngState: currentRng.state
+        });
+        currentState = stepTurn(currentState, pMove, currentRng, oMove, true, aiProfile);
+      }
+
+      updateUI();
+    }
+
+    function undoMove() {
+      if (historyStack.length === 0) return;
+      const snapshot = historyStack.pop();
+      currentState = snapshot.state;
+      currentRng = new SeededRNG(snapshot.rngState, true);
+      pendingMoves = { player: null, opponent: null };
+      updateUI();
+    }
+
+    // =========================================================================
+    // 盤面描画 (Canvas / 左下原点 (0,0))
+    // =========================================================================
+    const canvas = document.getElementById('board-canvas');
+    const ctx = canvas.getContext('2d');
+
+    function resizeCanvas() {
+      const container = document.getElementById('board-container');
+      const rect = container.getBoundingClientRect();
+      const size = Math.max(240, Math.floor(rect.width));
+      const dpr = window.devicePixelRatio || 1;
+      canvas.width = size * dpr;
+      canvas.height = size * dpr;
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      drawBoard();
+    }
+
+    function drawBoard() {
+      if (!currentState) return;
+      const dpr = window.devicePixelRatio || 1;
+      const size = canvas.width / dpr;
+
+      const padLeft = 26;
+      const padBottom = 24;
+      const padTop = 10;
+      const padRight = 10;
+
+      const gridPx = Math.min(size - padLeft - padRight, size - padTop - padBottom);
+      const cell = gridPx / BOARD_SIZE;
+
+      // 背景クリア
+      ctx.clearRect(0, 0, size, size);
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(0, 0, size, size);
+
+      // 盤面セル背景（市松模様で視認性向上）
+      for (let y = 0; y < BOARD_SIZE; y++) {
+        for (let x = 0; x < BOARD_SIZE; x++) {
+          const cx = padLeft + x * cell;
+          // y=0 を下に描く
+          const cy = padTop + (BOARD_SIZE - 1 - y) * cell;
+          ctx.fillStyle = (x + y) % 2 === 0 ? '#f8fafc' : '#f1f5f9';
+          ctx.fillRect(cx, cy, cell, cell);
+        }
+      }
+
+      // 中央 (5,5) に薄い目印
+      {
+        const cx = padLeft + 5 * cell;
+        const cy = padTop + (BOARD_SIZE - 1 - 5) * cell;
+        ctx.fillStyle = 'rgba(148, 163, 184, 0.16)';
+        ctx.fillRect(cx, cy, cell, cell);
+      }
+
+      // グリッド線
+      ctx.strokeStyle = '#cbd5e1';
+      ctx.lineWidth = 1;
+      for (let i = 0; i <= BOARD_SIZE; i++) {
+        const vx = padLeft + i * cell + 0.5;
+        ctx.beginPath();
+        ctx.moveTo(vx, padTop);
+        ctx.lineTo(vx, padTop + gridPx);
+        ctx.stroke();
+
+        const hy = padTop + i * cell + 0.5;
+        ctx.beginPath();
+        ctx.moveTo(padLeft, hy);
+        ctx.lineTo(padLeft + gridPx, hy);
+        ctx.stroke();
+      }
+
+      // 外枠を濃く
+      ctx.strokeStyle = '#64748b';
+      ctx.lineWidth = 1.5;
+      ctx.strokeRect(padLeft, padTop, gridPx, gridPx);
+
+      // 座標ラベル (x: 0..10 下側、y: 0..10 左側)
+      ctx.fillStyle = '#475569';
+      ctx.font = '600 11px Inter, sans-serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      for (let i = 0; i < BOARD_SIZE; i++) {
+        // x軸
+        ctx.fillText(String(i), padLeft + (i + 0.5) * cell, padTop + gridPx + 13);
+        // y軸 (0が下)
+        ctx.fillText(String(i), padLeft - 13, padTop + (BOARD_SIZE - 1 - i + 0.5) * cell);
+      }
+
+      const cellCenter = (p) => ({
+        cx: padLeft + (p.x + 0.5) * cell,
+        cy: padTop + (BOARD_SIZE - 1 - p.y + 0.5) * cell
+      });
+
+      // 餌の描画
+      for (const f of currentState.food) {
+        if (!inBounds(f)) continue;
+        const { cx, cy } = cellCenter(f);
+        const r = cell * 0.28;
+        ctx.beginPath();
+        ctx.arc(cx, cy, r, 0, Math.PI * 2);
+        ctx.fillStyle = '#f43f5e';
+        ctx.fill();
+        ctx.lineWidth = 1.5;
+        ctx.strokeStyle = '#be123c';
+        ctx.stroke();
+
+        // ハイライト
+        ctx.beginPath();
+        ctx.arc(cx - r * 0.3, cy - r * 0.3, r * 0.25, 0, Math.PI * 2);
+        ctx.fillStyle = 'rgba(255,255,255,0.75)';
+        ctx.fill();
+      }
+
+      // 蛇の描画設定
+      const palette = [
+        { body: '#3b82f6', head: '#1d4ed8', tail: '#93c5fd', border: '#1e3a8a' }, // プレイヤー（青）
+        { body: '#f59e0b', head: '#d97706', tail: '#fcd34d', border: '#78350f' }  // 相手（橙）
+      ];
+
+      // 生存している蛇を上に描くため、死亡した蛇を先に描画
+      const drawOrder = [0, 1].sort((a, b) => Number(currentState.snakes[a].alive) - Number(currentState.snakes[b].alive));
+
+      for (const idx of drawOrder) {
+        const snake = currentState.snakes[idx];
+        const colors = palette[idx];
+        const body = snake.body;
+        if (body.length === 0) continue;
+
+        ctx.save();
+        if (!snake.alive) {
+          ctx.globalAlpha = 0.5;
+        }
+
+        // 体の連結ライン（盤内の隣接セグメント同士を結ぶ）
+        ctx.strokeStyle = colors.body;
+        ctx.lineWidth = cell * 0.56;
+        ctx.lineCap = 'round';
+        ctx.lineJoin = 'round';
+        ctx.beginPath();
+        let started = false;
+        for (let i = 0; i < body.length; i++) {
+          const seg = body[i];
+          if (!inBounds(seg)) {
+            started = false;
+            continue;
+          }
+          const { cx, cy } = cellCenter(seg);
+          if (!started) {
+            ctx.moveTo(cx, cy);
+            started = true;
+          } else {
+            ctx.lineTo(cx, cy);
+          }
+        }
+        ctx.stroke();
+
+        // 尾の目印（頭と異なる位置にあるとき、少し小さい丸＋枠線で区別）
+        const tail = body[body.length - 1];
+        if (inBounds(tail) && !samePoint(tail, body[0])) {
+          const { cx, cy } = cellCenter(tail);
+          ctx.beginPath();
+          ctx.arc(cx, cy, cell * 0.22, 0, Math.PI * 2);
+          ctx.fillStyle = colors.tail;
+          ctx.fill();
+          ctx.lineWidth = 1.5;
+          ctx.strokeStyle = colors.border;
+          ctx.stroke();
+        }
+
+        // 頭の描画
+        const head = body[0];
+        if (inBounds(head)) {
+          const { cx, cy } = cellCenter(head);
+          const half = cell * 0.36;
+          const r = cell * 0.14;
+
+          // 角丸四角で頭を描画
+          ctx.beginPath();
+          ctx.roundRect(cx - half, cy - half, half * 2, half * 2, r);
+          ctx.fillStyle = colors.head;
+          ctx.fill();
+          ctx.lineWidth = 2;
+          ctx.strokeStyle = colors.border;
+          ctx.stroke();
+
+          // 向きに応じた目（または死亡時の×）
+          const dir = resolveDirection(snake.lastMove, snake);
+          if (!snake.alive) {
+            ctx.strokeStyle = '#ffffff';
+            ctx.lineWidth = 2;
+            const e = cell * 0.15;
+            ctx.beginPath();
+            ctx.moveTo(cx - e, cy - e);
+            ctx.lineTo(cx + e, cy + e);
+            ctx.moveTo(cx + e, cy - e);
+            ctx.lineTo(cx - e, cy + e);
+            ctx.stroke();
+          } else {
+            const eyeOffsets = {
+              up:    [{ x: -0.13, y: -0.12 }, { x: 0.13, y: -0.12 }],
+              down:  [{ x: -0.13, y: 0.12  }, { x: 0.13, y: 0.12  }],
+              left:  [{ x: -0.12, y: -0.13 }, { x: -0.12, y: 0.13 }],
+              right: [{ x: 0.12,  y: -0.13 }, { x: 0.12,  y: 0.13 }]
+            }[dir];
+
+            for (const eo of eyeOffsets) {
+              ctx.beginPath();
+              ctx.arc(cx + eo.x * cell, cy + eo.y * cell, cell * 0.075, 0, Math.PI * 2);
+              ctx.fillStyle = '#ffffff';
+              ctx.fill();
+              ctx.beginPath();
+              ctx.arc(cx + eo.x * cell, cy + eo.y * cell, cell * 0.038, 0, Math.PI * 2);
+              ctx.fillStyle = '#0f172a';
+              ctx.fill();
+            }
+          }
+        }
+
+        // 同じマスに複数セグメントが重なっている場合のカウント表示（coiled start の ×3 や成長尾の ×2）
+        const stackCounts = new Map();
+        for (const seg of body) {
+          if (!inBounds(seg)) continue;
+          const k = `${seg.x},${seg.y}`;
+          stackCounts.set(k, (stackCounts.get(k) || 0) + 1);
+        }
+
+        for (const [k, count] of stackCounts.entries()) {
+          if (count <= 1) continue;
+          const [sx, sy] = k.split(',').map(Number);
+          const { cx, cy } = cellCenter({ x: sx, y: sy });
+          const badgeW = cell * 0.46;
+          const badgeH = cell * 0.34;
+          const bx = cx + cell * 0.04;
+          const by = cy - cell * 0.44;
+
+          ctx.fillStyle = '#0f172a';
+          ctx.beginPath();
+          ctx.roundRect(bx, by, badgeW, badgeH, 4);
+          ctx.fill();
+
+          ctx.fillStyle = '#ffffff';
+          ctx.font = `700 ${Math.max(9, Math.floor(cell * 0.23))}px Inter, sans-serif`;
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          ctx.fillText(`×${count}`, bx + badgeW / 2, by + badgeH / 2 + 0.5);
+        }
+
+        ctx.restore();
+      }
+    }
+
+    // =========================================================================
+    // UI 更新
+    // =========================================================================
+    function updateSnakeCard(prefix, snake) {
+      const aliveBadge = document.getElementById(`${prefix}-alive-badge`);
+      const healthEl = document.getElementById(`${prefix}-health`);
+      const healthBar = document.getElementById(`${prefix}-health-bar`);
+      const lengthEl = document.getElementById(`${prefix}-length`);
+      const moveEl = document.getElementById(`${prefix}-last-move`);
+      const headEl = document.getElementById(`${prefix}-head`);
+      const deathEl = document.getElementById(`${prefix}-death-reason`);
+
+      const clampedHealth = Math.max(0, Math.min(100, snake.health));
+      healthEl.textContent = `${snake.health} / 100`;
+      healthBar.style.width = `${clampedHealth}%`;
+
+      lengthEl.textContent = String(snake.body.length);
+      moveEl.textContent = snake.lastMove ? MOVE_LABELS_JA[snake.lastMove] : '-';
+      const h = snake.body[0];
+      headEl.textContent = `(${h.x},${h.y})`;
+
+      if (snake.alive) {
+        aliveBadge.textContent = '生存';
+        aliveBadge.className = 'text-xs font-bold px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800';
+        deathEl.classList.add('hidden');
+        deathEl.textContent = '';
+      } else {
+        aliveBadge.textContent = '死亡';
+        aliveBadge.className = 'text-xs font-bold px-2 py-0.5 rounded-full bg-rose-100 text-rose-800';
+        deathEl.classList.remove('hidden');
+        deathEl.textContent = `死亡理由: ${DEATH_REASON_LABELS[snake.deathReason] || snake.deathReason}`;
+      }
+    }
+
+    function updateUI() {
+      if (!currentState) return;
+
+      document.getElementById('turn-display').textContent = String(currentState.turn);
+      document.getElementById('food-count-display').textContent = String(currentState.food.length);
+
+      // 勝敗バナー
+      const banner = document.getElementById('status-banner');
+      const badge = document.getElementById('status-badge');
+      const title = document.getElementById('status-title');
+      const reason = document.getElementById('status-reason');
+      const isPvp = gameMode === 'pvp';
+
+      // モード表示・操作UIの切り替え
+      const modeAiBtn = document.getElementById('mode-ai-btn');
+      const modePvpBtn = document.getElementById('mode-pvp-btn');
+      modeAiBtn.className = isPvp
+        ? 'px-3 py-1.5 rounded-md text-xs font-bold transition text-slate-600 hover:text-slate-900'
+        : 'px-3 py-1.5 rounded-md text-xs font-bold transition bg-white text-slate-900 shadow-sm';
+      modePvpBtn.className = isPvp
+        ? 'px-3 py-1.5 rounded-md text-xs font-bold transition bg-white text-slate-900 shadow-sm'
+        : 'px-3 py-1.5 rounded-md text-xs font-bold transition text-slate-600 hover:text-slate-900';
+
+      const aiSection = document.getElementById('ai-profile-section');
+      aiSection.classList.toggle('hidden', isPvp);
+      const aiButtons = {
+        aggressive: document.getElementById('ai-aggressive-btn'),
+        aggressive_v2: document.getElementById('ai-aggressive-v2-btn'),
+        simple: document.getElementById('ai-simple-btn')
+      };
+      const activeBtnClass = 'px-2 py-1.5 rounded-md text-xs font-bold transition bg-white text-slate-900 shadow-sm';
+      const inactiveBtnClass = 'px-2 py-1.5 rounded-md text-xs font-bold transition text-slate-600 hover:text-slate-900';
+      for (const [key, btn] of Object.entries(aiButtons)) {
+        btn.className = aiProfile === key ? activeBtnClass : inactiveBtnClass;
+      }
+
+      document.getElementById('controls-hint').textContent = isPvp
+        ? '操作: P1=WASD / P2=矢印キー（両者入力で同時解決・押しっぱなし無効）'
+        : '操作: 矢印キー または WASD（押しっぱなし無効）';
+
+      document.getElementById('pad-single').classList.toggle('hidden', isPvp);
+      document.getElementById('pad-pvp').classList.toggle('hidden', !isPvp);
+      document.getElementById('pad-pvp').classList.toggle('flex', isPvp);
+
+      document.getElementById('player-card-title').textContent = isPvp ? 'プレイヤー1（WASD）' : 'プレイヤー';
+      document.getElementById('opponent-card-title').textContent = isPvp
+        ? 'プレイヤー2（矢印キー）'
+        : (isAgg ? '相手（積極・圧力AI）' : '相手（単純アルゴリズム）');
+
+      // 2P入力待機バッジ（入力方向は相手に見えないよう「入力済み」とだけ表示）
+      const pPendingBadge = document.getElementById('player-pending-badge');
+      const oPendingBadge = document.getElementById('opponent-pending-badge');
+      if (isPvp && currentState.status === 'playing') {
+        pPendingBadge.classList.remove('hidden');
+        oPendingBadge.classList.remove('hidden');
+
+        if (pendingMoves.player !== null) {
+          pPendingBadge.textContent = '入力済み';
+          pPendingBadge.className = 'text-[11px] font-bold px-2 py-0.5 rounded-full bg-blue-100 text-blue-800';
+        } else {
+          pPendingBadge.textContent = '入力待ち';
+          pPendingBadge.className = 'text-[11px] font-bold px-2 py-0.5 rounded-full bg-slate-100 text-slate-600';
+        }
+
+        if (pendingMoves.opponent !== null) {
+          oPendingBadge.textContent = '入力済み';
+          oPendingBadge.className = 'text-[11px] font-bold px-2 py-0.5 rounded-full bg-amber-100 text-amber-800';
+        } else {
+          oPendingBadge.textContent = '入力待ち';
+          oPendingBadge.className = 'text-[11px] font-bold px-2 py-0.5 rounded-full bg-slate-100 text-slate-600';
+        }
+      } else {
+        pPendingBadge.classList.add('hidden');
+        oPendingBadge.classList.add('hidden');
+      }
+
+      if (currentState.status === 'playing') {
+        banner.className = 'mb-4 rounded-xl border p-3 sm:p-4 bg-white border-slate-200 shadow-sm flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2';
+        badge.className = 'inline-flex items-center px-3 py-1 rounded-full text-xs font-bold bg-emerald-100 text-emerald-800';
+        badge.textContent = '対局中';
+        if (isPvp) {
+          if (pendingMoves.player !== null && pendingMoves.opponent === null) {
+            title.textContent = `ターン ${currentState.turn + 1}：プレイヤー2（矢印キー）の入力待ち`;
+          } else if (pendingMoves.player === null && pendingMoves.opponent !== null) {
+            title.textContent = `ターン ${currentState.turn + 1}：プレイヤー1（WASD）の入力待ち`;
+          } else {
+            title.textContent = currentState.turn === 0
+              ? '対局開始（P1: WASD / P2: 矢印キー）'
+              : `ターン ${currentState.turn} 進行中（両者の入力待ち）`;
+          }
+        } else {
+          title.textContent = currentState.turn === 0 ? '対局開始（キーを押すと1ターン進みます）' : `ターン ${currentState.turn} 進行中`;
+        }
+      } else if (currentState.status === 'player_win') {
+        banner.className = 'mb-4 rounded-xl border p-3 sm:p-4 bg-blue-50 border-blue-300 shadow-sm flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2';
+        badge.className = 'inline-flex items-center px-3 py-1 rounded-full text-xs font-bold bg-blue-600 text-white';
+        badge.textContent = isPvp ? 'P1 勝利' : '勝利';
+        title.textContent = isPvp ? 'プレイヤー1（青）の勝ち' : 'プレイヤーの勝ち';
+      } else if (currentState.status === 'opponent_win') {
+        banner.className = 'mb-4 rounded-xl border p-3 sm:p-4 bg-amber-50 border-amber-300 shadow-sm flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2';
+        badge.className = 'inline-flex items-center px-3 py-1 rounded-full text-xs font-bold bg-amber-600 text-white';
+        badge.textContent = isPvp ? 'P2 勝利' : '敗北';
+        title.textContent = isPvp ? 'プレイヤー2（橙）の勝ち' : '相手の勝ち';
+      } else {
+        banner.className = 'mb-4 rounded-xl border p-3 sm:p-4 bg-slate-100 border-slate-300 shadow-sm flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2';
+        badge.className = 'inline-flex items-center px-3 py-1 rounded-full text-xs font-bold bg-slate-700 text-white';
+        badge.textContent = '引き分け';
+        title.textContent = '引き分け（同時死亡）';
+      }
+      reason.textContent = currentState.resultSummary;
+
+      // 各蛇のカード
+      updateSnakeCard('player', currentState.snakes[0]);
+      updateSnakeCard('opponent', currentState.snakes[1]);
+
+      // 1手戻すボタン状態
+      document.getElementById('undo-btn').disabled = historyStack.length === 0;
+
+      // 方向ボタンの有効/無効
+      const finished = currentState.status !== 'playing';
+      document.querySelectorAll('.move-btn').forEach(btn => {
+        btn.disabled = finished;
+        btn.classList.toggle('opacity-40', finished);
+        btn.classList.toggle('cursor-not-allowed', finished);
+      });
+
+      // ログ更新
+      const logEl = document.getElementById('log-container');
+      logEl.innerHTML = currentState.logs
+        .map(line => `<div class="text-slate-700 leading-relaxed">${escapeHtml(line)}</div>`)
+        .join('');
+
+      drawBoard();
+    }
+
+    function escapeHtml(str) {
+      return str
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;');
+    }
+
+    // =========================================================================
+    // イベントリスナー
+    // =========================================================================
+    const WASD_TO_MOVE = {
+      KeyW: 'up',
+      KeyS: 'down',
+      KeyA: 'left',
+      KeyD: 'right'
+    };
+
+    const ARROW_TO_MOVE = {
+      ArrowUp:    'up',
+      ArrowDown:  'down',
+      ArrowLeft:  'left',
+      ArrowRight: 'right'
+    };
+
+    window.addEventListener('keydown', (event) => {
+      // 入力欄にフォーカスがあるときは無視
+      const tag = document.activeElement ? document.activeElement.tagName : '';
+      if (tag === 'INPUT' || tag === 'TEXTAREA') {
+        return;
+      }
+
+      const wasdMove = WASD_TO_MOVE[event.code];
+      const arrowMove = ARROW_TO_MOVE[event.code];
+      if (!wasdMove && !arrowMove) return;
+
+      // 矢印キーによるページスクロールを防止
+      event.preventDefault();
+
+      // 押しっぱなしのリピートではターンを進めない
+      if (event.repeat) return;
+
+      // 終了後はターンを進めない
+      if (!currentState || currentState.status !== 'playing') return;
+
+      if (gameMode === 'ai') {
+        handleMoveInput('player', wasdMove || arrowMove);
+      } else {
+        if (wasdMove) {
+          handleMoveInput('player', wasdMove);
+        } else if (arrowMove) {
+          handleMoveInput('opponent', arrowMove);
+        }
+      }
+    });
+
+    document.querySelectorAll('.move-btn').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const side = btn.getAttribute('data-side') || 'player';
+        const move = btn.getAttribute('data-move');
+        if (move) handleMoveInput(side, move);
+      });
+    });
+
+    document.getElementById('mode-ai-btn').addEventListener('click', () => {
+      setGameMode('ai');
+    });
+
+    document.getElementById('mode-pvp-btn').addEventListener('click', () => {
+      setGameMode('pvp');
+    });
+
+    document.getElementById('ai-aggressive-btn').addEventListener('click', () => {
+      setAiProfile('aggressive');
+    });
+
+    document.getElementById('ai-aggressive-v2-btn').addEventListener('click', () => {
+      setAiProfile('aggressive_v2');
+    });
+
+    document.getElementById('ai-simple-btn').addEventListener('click', () => {
+      setAiProfile('simple');
+    });
+
+    document.getElementById('reset-btn').addEventListener('click', () => {
+      const seedVal = document.getElementById('seed-input').value;
+      initGame(seedVal);
+    });
+
+    document.getElementById('random-seed-btn').addEventListener('click', () => {
+      const randSeed = `pbl-${Math.floor(100000 + Math.random() * 900000)}`;
+      document.getElementById('seed-input').value = randSeed;
+      initGame(randSeed);
+    });
+
+    document.getElementById('undo-btn').addEventListener('click', () => {
+      undoMove();
+    });
+
+    document.getElementById('run-tests-btn').addEventListener('click', () => {
+      renderSelfTests();
+    });
+
+    window.addEventListener('resize', resizeCanvas);
+
+    // =========================================================================
+    // 完成条件 7項目の自動セルフテスト
+    // =========================================================================
+    function makeTestState(pBody, pHealth, oBody, oHealth, food) {
+      return {
+        turn: 10,
+        status: 'playing',
+        resultSummary: '',
+        food: food.map(f => ({ x: f.x, y: f.y })),
+        snakes: [
+          {
+            id: 'player',
+            name: 'プレイヤー',
+            health: pHealth,
+            body: pBody.map(p => ({ x: p.x, y: p.y })),
+            alive: true,
+            lastMove: null,
+            deathReason: null,
+            deathTurn: null
+          },
+          {
+            id: 'opponent',
+            name: '相手',
+            health: oHealth,
+            body: oBody.map(p => ({ x: p.x, y: p.y })),
+            alive: true,
+            lastMove: null,
+            deathReason: null,
+            deathTurn: null
+          }
+        ],
+        logs: []
+      };
+    }
+
+    function runSelfTests() {
+      const results = [];
+      const addTest = (name, fn) => {
+        try {
+          const ok = fn();
+          results.push({ name, ok: Boolean(ok), error: null });
+        } catch (err) {
+          results.push({ name, ok: false, error: err.message });
+        }
+      };
+
+      // 1. 体力1で餌に乗ると、体力100、体長が1増えて生存する
+      addTest('体力1で餌に乗ると体力100・体長+1で生存', () => {
+        const st = makeTestState(
+          [{ x: 3, y: 3 }, { x: 2, y: 3 }, { x: 1, y: 3 }], 1,
+          [{ x: 8, y: 8 }, { x: 8, y: 7 }, { x: 8, y: 6 }], 100,
+          [{ x: 4, y: 3 }]
+        );
+        const next = stepTurn(st, 'right', new SeededRNG('t1'), 'up');
+        const p = next.snakes[0];
+        return p.alive && p.health === 100 && p.body.length === 4;
+      });
+
+      // 2. 食べないターンに自分の尾へ入っても生存する
+      addTest('食べないターンに自分の尾へ入っても生存', () => {
+        const st = makeTestState(
+          [{ x: 3, y: 3 }, { x: 3, y: 4 }, { x: 4, y: 4 }, { x: 4, y: 3 }], 90,
+          [{ x: 8, y: 8 }, { x: 8, y: 7 }, { x: 8, y: 6 }], 90,
+          []
+        );
+        // 頭 (3,3) から右の (4,3) = 移動前の自分の尾 へ入る
+        const next = stepTurn(st, 'right', new SeededRNG('t2'), 'up');
+        const p = next.snakes[0];
+        return p.alive && samePoint(p.body[0], { x: 4, y: 3 });
+      });
+
+      // 3. 食べるターン（成長して尾が残る状態）に自分の尾がいたマスへ入ると死亡する
+      addTest('餌を食べて尾が残る状態で自分の尾へ入ると死亡', () => {
+        // T1: (2,3)->(3,3) で餌を食べ、尾 (4,3) が複製されて2重になる
+        // T2: (3,3)->(4,3) へ入ると尾が1つ残っているため自己衝突で死亡
+        const st1 = makeTestState(
+          [{ x: 2, y: 3 }, { x: 2, y: 4 }, { x: 3, y: 4 }, { x: 4, y: 4 }, { x: 4, y: 3 }], 90,
+          [{ x: 8, y: 8 }, { x: 8, y: 7 }, { x: 8, y: 6 }], 90,
+          [{ x: 3, y: 3 }]
+        );
+        const rng = new SeededRNG('t3');
+        const st2 = stepTurn(st1, 'right', rng, 'left');
+        // st2 時点でプレイヤーの尾は (4,4) が2重になっているか確認（移動前は (4,3) が消え (4,4) が複製）
+        // 代わりに、直接尾 (4,3) が2重になっている成長直後状態から尾 (4,3) へ入る検証
+        const stGrown = makeTestState(
+          [{ x: 3, y: 3 }, { x: 3, y: 4 }, { x: 4, y: 4 }, { x: 4, y: 3 }, { x: 4, y: 3 }], 100,
+          [{ x: 8, y: 8 }, { x: 8, y: 7 }, { x: 8, y: 6 }], 90,
+          []
+        );
+        const st3 = stepTurn(stGrown, 'right', new SeededRNG('t3b'), 'up');
+        const p = st3.snakes[0];
+        return st2.snakes[0].body.length === 6 && !p.alive && p.deathReason === 'self';
+      });
+
+      // 4. 同じ体長で同じマスに頭が入ると両方死亡する
+      addTest('同じ体長で頭同士が衝突すると両方死亡・引き分け', () => {
+        const st = makeTestState(
+          [{ x: 4, y: 5 }, { x: 3, y: 5 }, { x: 2, y: 5 }], 90,
+          [{ x: 6, y: 5 }, { x: 7, y: 5 }, { x: 8, y: 5 }], 90,
+          []
+        );
+        const next = stepTurn(st, 'right', new SeededRNG('t4'), 'left');
+        return (
+          !next.snakes[0].alive &&
+          !next.snakes[1].alive &&
+          next.snakes[0].deathReason === 'head' &&
+          next.snakes[1].deathReason === 'head' &&
+          next.status === 'draw'
+        );
+      });
+
+      // 5. 長い蛇が短い蛇と同じマスに頭を入れると、長い蛇だけ生存する
+      addTest('長い蛇と短い蛇の頭衝突で長い蛇だけ生存', () => {
+        const st = makeTestState(
+          [{ x: 4, y: 5 }, { x: 3, y: 5 }, { x: 2, y: 5 }, { x: 1, y: 5 }], 50,
+          [{ x: 6, y: 5 }, { x: 7, y: 5 }, { x: 8, y: 5 }], 90,
+          [{ x: 5, y: 5 }]
+        );
+        const next = stepTurn(st, 'right', new SeededRNG('t5'), 'left');
+        return (
+          next.snakes[0].alive &&
+          next.snakes[0].health === 100 &&
+          next.snakes[0].body.length === 5 &&
+          !next.snakes[1].alive &&
+          next.snakes[1].deathReason === 'head' &&
+          next.status === 'player_win'
+        );
+      });
+
+      // 6. 盤外で死亡する
+      addTest('盤外に出ると壁衝突で死亡', () => {
+        const st = makeTestState(
+          [{ x: 0, y: 5 }, { x: 1, y: 5 }, { x: 2, y: 5 }], 90,
+          [{ x: 8, y: 8 }, { x: 8, y: 7 }, { x: 8, y: 6 }], 90,
+          []
+        );
+        const next = stepTurn(st, 'left', new SeededRNG('t6'), 'up');
+        return !next.snakes[0].alive && next.snakes[0].deathReason === 'wall' && next.status === 'opponent_win';
+      });
+
+      // 7. 同じシードで初期化すると、蛇の位置と初期餌が同じになる
+      addTest('同じシードで初期配置と初期餌が完全一致', () => {
+        const g1 = createInitialGame('seed-check-123');
+        const g2 = createInitialGame('seed-check-123');
+        const pSame = JSON.stringify(g1.state.snakes[0].body) === JSON.stringify(g2.state.snakes[0].body);
+        const oSame = JSON.stringify(g1.state.snakes[1].body) === JSON.stringify(g2.state.snakes[1].body);
+        const fSame = JSON.stringify(g1.state.food) === JSON.stringify(g2.state.food);
+        const fCount = g1.state.food.length === 3;
+        return pSame && oSame && fSame && fCount;
+      });
+
+      // 8. aggressive_v2 は安全餌より激戦区の餌・支配餌数を優先する
+      addTest('積極・圧力型 ver2 は安全餌を温存し激戦区へ向かう', () => {
+        const st = makeTestState(
+          [{ x: 10, y: 5 }, { x: 10, y: 6 }, { x: 9, y: 6 }, { x: 9, y: 5 }, { x: 9, y: 4 }, { x: 8, y: 4 }], 90,
+          [{ x: 5, y: 6 }, { x: 5, y: 7 }, { x: 6, y: 7 }, { x: 7, y: 7 }, { x: 7, y: 6 }, { x: 7, y: 5 }], 90,
+          [{ x: 1, y: 9 }, { x: 1, y: 8 }, { x: 4, y: 0 }, { x: 7, y: 1 }, { x: 10, y: 0 }]
+        );
+        const moveV2 = chooseAggressiveV2OpponentMove(st, new SeededRNG('t8'));
+        return moveV2 === 'down' || moveV2 === 'right';
+      });
+
+      return results;
+    }
+
+    function renderSelfTests() {
+      const results = runSelfTests();
+      const listEl = document.getElementById('test-results');
+      listEl.innerHTML = results
+        .map(r => {
+          const badge = r.ok
+            ? '<span class="inline-block w-11 text-center px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800 font-bold mr-1.5">PASS</span>'
+            : '<span class="inline-block w-11 text-center px-1.5 py-0.5 rounded bg-rose-100 text-rose-800 font-bold mr-1.5">FAIL</span>';
+          const err = r.error ? ` <span class="text-rose-600">(${escapeHtml(r.error)})</span>` : '';
+          return `<li class="flex items-start">${badge}<span>${escapeHtml(r.name)}${err}</span></li>`;
+        })
+        .join('');
+    }
+
+    // =========================================================================
+    // 初期化実行
+    // =========================================================================
+    window.addEventListener('load', () => {
+      const initialSeed = document.getElementById('seed-input').value;
+      initGame(initialSeed);
+      resizeCanvas();
+      renderSelfTests();
+    });
+  </script>
+</body>
+</html>

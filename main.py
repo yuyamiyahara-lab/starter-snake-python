@@ -11,7 +11,9 @@
 # For more info see docs.battlesnake.com
 
 from collections import deque
+from dataclasses import dataclass
 import random
+import time
 import typing
 
 VALID_MOVES: tuple[str, ...] = ("up", "down", "left", "right")
@@ -21,6 +23,29 @@ MOVE_DELTAS: dict[str, tuple[int, int]] = {
     "left": (-1, 0),
     "right": (1, 0),
 }
+
+SEARCH_DEPTH = 2
+SEARCH_TIME_LIMIT_SEC = 0.15
+
+
+@dataclass
+class _SimSnake:
+    """シミュレーション用の蛇状態。"""
+
+    snake_id: str
+    body: list[tuple[int, int]]
+    health: int
+    alive: bool = True
+
+
+@dataclass
+class _SimState:
+    """シミュレーション用の盤面状態。"""
+
+    width: int
+    height: int
+    snakes: list[_SimSnake]
+    food: set[tuple[int, int]]
 
 
 def _in_bounds(x: int, y: int, width: int, height: int) -> bool:
@@ -73,203 +98,492 @@ def _bfs_distances(
     return dist, count
 
 
-def _choose_aggressive_move(game_state: typing.Dict) -> str:
-    """積極・圧力型アルゴリズム（早期餌回収・袋小路回避・領域支配）で次の一手を決定する。"""
+def _build_sim_state(game_state: typing.Dict) -> _SimState | None:
+    """API の game_state からシミュレーション用の盤面状態を構築する。"""
     board = game_state.get("board", {})
     width = int(board.get("width", 11))
     height = int(board.get("height", 11))
     if width <= 0 or height <= 0:
-        return random.choice(VALID_MOVES)
+        return None
 
     you = game_state.get("you", {})
     my_raw_body = you.get("body", [])
     if not my_raw_body:
-        return random.choice(VALID_MOVES)
+        return None
 
-    my_body = [(int(seg["x"]), int(seg["y"])) for seg in my_raw_body]
-    my_head = my_body[0]
-    my_len = len(my_body)
-    my_health = int(you.get("health", 100))
-    my_id = you.get("id")
+    my_id = str(you.get("id", "you"))
+    snakes: list[_SimSnake] = [
+        _SimSnake(
+            snake_id=my_id,
+            body=[(int(seg["x"]), int(seg["y"])) for seg in my_raw_body],
+            health=int(you.get("health", 100)),
+            alive=True,
+        )
+    ]
 
-    food_list = [(int(f["x"]), int(f["y"])) for f in board.get("food", [])]
-    food_set = set(food_list)
-
-    # 自分以外の生存している蛇を相手として抽出する
-    opponents = []
     for snake in board.get("snakes", []):
-        if snake.get("id") == my_id:
+        sid = str(snake.get("id", ""))
+        if sid == my_id:
             continue
         raw_body = snake.get("body", [])
         if not raw_body:
             continue
-        opp_body = [(int(seg["x"]), int(seg["y"])) for seg in raw_body]
-        opp_head = opp_body[0]
-        opp_adj_food = any(
-            (opp_head[0] + dx, opp_head[1] + dy) in food_set
+        snakes.append(
+            _SimSnake(
+                snake_id=sid,
+                body=[(int(seg["x"]), int(seg["y"])) for seg in raw_body],
+                health=int(snake.get("health", 100)),
+                alive=True,
+            )
+        )
+
+    food = {(int(f["x"]), int(f["y"])) for f in board.get("food", [])}
+    return _SimState(width=width, height=height, snakes=snakes, food=food)
+
+
+def _get_safe_moves_for_snake(state: _SimState, snake_idx: int) -> list[str]:
+    """指定した蛇について、壁・自他体への即死衝突を避ける合法手リストを返す。"""
+    me = state.snakes[snake_idx]
+    if not me.alive or not me.body:
+        return []
+
+    head = me.body[0]
+    opp_obstacles: set[tuple[int, int]] = set()
+    for idx, other in enumerate(state.snakes):
+        if idx == snake_idx or not other.alive or not other.body:
+            continue
+        other_head = other.body[0]
+        adj_food = any(
+            (other_head[0] + dx, other_head[1] + dy) in state.food
             for dx, dy in MOVE_DELTAS.values()
         )
-        # 相手の頭の隣に餌がなければ、次ターンに尻尾が空きマスになる
-        opp_obstacles = opp_body if opp_adj_food else opp_body[:-1]
-        opponents.append(
-            {
-                "head": opp_head,
-                "len": len(opp_body),
-                "obstacles": opp_obstacles,
-            }
-        )
+        obs = other.body if adj_food else other.body[:-1]
+        opp_obstacles.update(obs)
 
-    all_opp_obstacle_set: set[tuple[int, int]] = set()
-    for opp in opponents:
-        all_opp_obstacle_set.update(opp["obstacles"])
-
-    # 1. 即死しない合法手を抽出する
-    safe_moves: list[tuple[str, tuple[int, int], bool]] = []
+    safe: list[str] = []
     for direction in VALID_MOVES:
         dx, dy = MOVE_DELTAS[direction]
-        next_pos = (my_head[0] + dx, my_head[1] + dy)
-        if not _in_bounds(next_pos[0], next_pos[1], width, height):
+        nx, ny = head[0] + dx, head[1] + dy
+        if not _in_bounds(nx, ny, state.width, state.height):
+            continue
+        next_pos = (nx, ny)
+        will_eat = next_pos in state.food
+        my_obs = me.body if will_eat else me.body[:-1]
+        if next_pos in my_obs or next_pos in opp_obstacles:
+            continue
+        safe.append(direction)
+
+    return safe
+
+
+def _fallback_direction(snake: _SimSnake) -> str:
+    """直前の進行方向からフォールバック用の移動方向を返す。"""
+    if len(snake.body) >= 2 and snake.body[0] != snake.body[1]:
+        dx = snake.body[0][0] - snake.body[1][0]
+        dy = snake.body[0][1] - snake.body[1][1]
+        for move_name, delta in MOVE_DELTAS.items():
+            if delta == (dx, dy):
+                return move_name
+    return "up"
+
+
+def _step_simulation(state: _SimState, moves: dict[int, str]) -> _SimState:
+    """Standard ルールに従って1ターン同時進行させた新しい盤面を返す。"""
+    next_snakes = [
+        _SimSnake(
+            snake_id=s.snake_id,
+            body=list(s.body),
+            health=s.health,
+            alive=s.alive,
+        )
+        for s in state.snakes
+    ]
+    next_food = set(state.food)
+    eaten_food: set[tuple[int, int]] = set()
+
+    for idx, snake in enumerate(next_snakes):
+        if not snake.alive or not snake.body:
+            continue
+        direction = moves.get(idx) or _fallback_direction(snake)
+        dx, dy = MOVE_DELTAS[direction]
+        new_head = (snake.body[0][0] + dx, snake.body[0][1] + dy)
+        snake.body.insert(0, new_head)
+        snake.body.pop()
+        snake.health -= 1
+
+        if new_head in next_food:
+            snake.health = 100
+            snake.body.append(snake.body[-1])
+            eaten_food.add(new_head)
+
+    if eaten_food:
+        next_food -= eaten_food
+
+    # 死亡判定（壁・体力切れ・体衝突・頭同士の衝突）
+    deaths: list[bool] = [False] * len(next_snakes)
+    for i, snake in enumerate(next_snakes):
+        if not snake.alive or not snake.body:
+            continue
+        head = snake.body[0]
+        if snake.health <= 0 or not _in_bounds(head[0], head[1], state.width, state.height):
+            deaths[i] = True
+            continue
+        if head in snake.body[1:]:
+            deaths[i] = True
             continue
 
-        my_will_eat = next_pos in food_set
-        my_obstacles = my_body if my_will_eat else my_body[:-1]
+        for j, other in enumerate(next_snakes):
+            if i == j or not other.alive or not other.body:
+                continue
+            if head in other.body[1:]:
+                deaths[i] = True
+                break
+            if head == other.body[0] and len(snake.body) <= len(other.body):
+                deaths[i] = True
+                break
 
-        if next_pos in my_obstacles:
-            continue
-        if next_pos in all_opp_obstacle_set:
-            continue
+    for i, dead in enumerate(deaths):
+        if dead:
+            next_snakes[i].alive = False
 
-        safe_moves.append((direction, next_pos, my_will_eat))
+    return _SimState(
+        width=state.width,
+        height=state.height,
+        snakes=next_snakes,
+        food=next_food,
+    )
 
-    if not safe_moves:
-        return random.choice(VALID_MOVES)
 
-    # 各合法手をスコアリングする
-    best_score = float("-inf")
-    best_moves: list[str] = []
-    base_dist = width + height
-    center_x = width // 2
-    center_y = height // 2
-    center_max_dist = center_x + center_y
-    max_opp_len = max((opp["len"] for opp in opponents), default=0)
+def _evaluate_state(state: _SimState, depth_from_root: int) -> float:
+    """盤面状態を自分（snakes[0]）視点で静的評価する。"""
+    me = state.snakes[0]
+    alive_opps = [s for s in state.snakes[1:] if s.alive and s.body]
 
-    for direction, next_pos, my_will_eat in safe_moves:
-        score = 0.0
+    if not me.alive:
+        # 敗北時は少しでも長く生き延びる手を選ぶ
+        return -100000.0 + depth_from_root * 50.0
+    if len(state.snakes) > 1 and not alive_opps:
+        # 相手を全員倒して勝利した場合は最短手数を優先する
+        return 100000.0 - depth_from_root * 50.0
 
-        # 1ターン後の想定障害物セットを作成（Flood Fill & Voronoi 用）
-        blocked: set[int] = set()
-        next_my_len = my_len + 1 if my_will_eat else my_len
-        my_body_end = my_len if my_will_eat else my_len - 1
-        for sx, sy in my_body[:my_body_end]:
+    my_head = me.body[0]
+    my_len = len(me.body)
+    width = state.width
+    height = state.height
+
+    # 障害物セット（頭を除く胴体。頭はそれぞれの BFS 始点として開ける）
+    blocked: set[int] = set()
+    for sx, sy in me.body[1:]:
+        if _in_bounds(sx, sy, width, height):
+            blocked.add(sy * width + sx)
+    for opp in alive_opps:
+        for sx, sy in opp.body[1:]:
             if _in_bounds(sx, sy, width, height):
                 blocked.add(sy * width + sx)
-        for opp in opponents:
-            for sx, sy in opp["obstacles"]:
-                if _in_bounds(sx, sy, width, height):
-                    blocked.add(sy * width + sx)
 
-        start_idx = next_pos[1] * width + next_pos[0]
-        blocked.discard(start_idx)
+    score = 0.0
 
-        # (A) 到達可能空間（Flood Fill）による袋小路回避
-        my_dist, reachable = _bfs_distances([next_pos], width, height, blocked)
-        if reachable < next_my_len:
-            # 自分の体長より狭い空間は閉じ込められやすいため大きく減点する
-            score -= 800 - reachable * 20
-        else:
-            score += min(reachable, 40) * 1.5
+    # (A) 到達可能空間（Flood Fill）による袋小路回避
+    my_blocked = set(blocked)
+    my_blocked.discard(my_head[1] * width + my_head[0])
+    for opp in alive_opps:
+        oh = opp.body[0]
+        if _in_bounds(oh[0], oh[1], width, height):
+            my_blocked.add(oh[1] * width + oh[0])
 
-        # (B) 簡易 Voronoi（相手より先に到達できるマス数の差で圧力を評価）
-        opp_dist: list[int] | None = None
-        if opponents:
-            opp_blocked = set(blocked)
-            opp_blocked.add(start_idx)
-            opp_heads = [opp["head"] for opp in opponents]
-            for hx, hy in opp_heads:
-                if _in_bounds(hx, hy, width, height):
-                    opp_blocked.discard(hy * width + hx)
-            opp_dist, _ = _bfs_distances(opp_heads, width, height, opp_blocked)
+    my_dist, reachable = _bfs_distances([my_head], width, height, my_blocked)
+    if reachable < my_len:
+        score -= 800.0 - reachable * 20.0
+    else:
+        score += min(reachable, 40) * 1.5
 
-            my_area = 0.0
-            opp_area = 0.0
-            for idx in range(width * height):
-                md = my_dist[idx]
-                od = opp_dist[idx]
-                if md == -1 and od == -1:
-                    continue
-                if md != -1 and (od == -1 or md < od):
-                    my_area += 1.0
-                elif od != -1 and (md == -1 or od < md):
-                    opp_area += 1.0
-                elif md != -1 and md == od:
-                    if my_len > max_opp_len:
-                        my_area += 0.5
-                    elif my_len < max_opp_len:
-                        opp_area += 0.5
-            score += (my_area - opp_area) * 1.5
+    # (B) 簡易 Voronoi（支配マス数 + 支配餌数）
+    opp_dist: list[int] | None = None
+    max_opp_len = max((len(opp.body) for opp in alive_opps), default=0)
 
-        # (C) 相手の頭への隣接（頭同士の衝突リスク vs 圧力）
-        for opp in opponents:
-            opp_head = opp["head"]
-            opp_len = opp["len"]
-            dist_to_opp_head = _manhattan(next_pos, opp_head)
-            if dist_to_opp_head == 1:
-                if my_len > opp_len:
-                    score += 90.0 if reachable >= next_my_len else 10.0
-                else:
-                    score -= 500.0
-            elif my_len > opp_len and dist_to_opp_head <= 4:
-                score += (5 - dist_to_opp_head) * 10.0
+    if alive_opps:
+        opp_blocked = set(blocked)
+        if _in_bounds(my_head[0], my_head[1], width, height):
+            opp_blocked.add(my_head[1] * width + my_head[0])
+        opp_heads = [opp.body[0] for opp in alive_opps]
+        for hx, hy in opp_heads:
+            if _in_bounds(hx, hy, width, height):
+                opp_blocked.discard(hy * width + hx)
+        opp_dist, _ = _bfs_distances(opp_heads, width, height, opp_blocked)
 
-        # (D) 積極的な餌回収（相手より長くても常に最短で取りにいく）
-        if food_list:
-            hungry = my_health <= 35
-            behind_or_even = bool(opponents) and my_len <= max_opp_len
-            step_weight = 75 if hungry else (55 if behind_or_even else 42)
+        my_area = 0.0
+        opp_area = 0.0
+        for idx in range(width * height):
+            md = my_dist[idx]
+            od = opp_dist[idx]
+            if md == -1 and od == -1:
+                continue
+            if md != -1 and (od == -1 or md < od):
+                my_area += 1.0
+            elif od != -1 and (md == -1 or od < md):
+                opp_area += 1.0
+            elif md != -1 and md == od:
+                if my_len > max_opp_len:
+                    my_area += 0.5
+                elif my_len < max_opp_len:
+                    opp_area += 0.5
+        score += (my_area - opp_area) * 1.5
 
-            if my_will_eat:
-                eat_bonus = 300 if hungry else 180
-                score += base_dist * step_weight * 1.4 + eat_bonus
+        # Voronoi 支配領域内の餌数差に大きなボーナスを与える
+        my_food_area = 0
+        opp_food_area = 0
+        for fx, fy in state.food:
+            if not _in_bounds(fx, fy, width, height):
+                continue
+            f_idx = fy * width + fx
+            d_me = my_dist[f_idx]
+            d_opp = opp_dist[f_idx]
+            if d_me == -1 and d_opp == -1:
+                continue
+            if d_me != -1 and (d_opp == -1 or d_me < d_opp or (d_me == d_opp and my_len > max_opp_len)):
+                my_food_area += 1
+            elif d_opp != -1 and (d_me == -1 or d_opp < d_me or (d_me == d_opp and my_len <= max_opp_len)):
+                opp_food_area += 1
+        score += (my_food_area - opp_food_area) * 180.0
+
+        # 体長リードを直接評価（先読みで餌を食べた展開を正しく評価するため）
+        score += (my_len - max_opp_len) * 120.0
+
+    # (C) 相手の頭との距離（頭衝突リスク vs 圧力）
+    for opp in alive_opps:
+        opp_head = opp.body[0]
+        opp_len = len(opp.body)
+        dist_to_opp_head = _manhattan(my_head, opp_head)
+        if dist_to_opp_head == 1:
+            if my_len > opp_len:
+                score += 90.0 if reachable >= my_len else 10.0
             else:
-                best_food_score = float("-inf")
-                for fx, fy in food_list:
-                    if not _in_bounds(fx, fy, width, height):
-                        continue
-                    f_idx = fy * width + fx
-                    d_me = my_dist[f_idx]
-                    if d_me == -1:
-                        continue
-                    d_opp = opp_dist[f_idx] if opp_dist is not None else -1
-                    can_win_food = (
-                        d_opp == -1
-                        or d_me < d_opp
-                        or (d_me == d_opp and my_len > max_opp_len)
-                    )
-                    bonus = 1.35 if can_win_food else 0.75
-                    f_score = (base_dist - d_me) * step_weight * bonus
-                    if f_score > best_food_score:
-                        best_food_score = f_score
-                if best_food_score > float("-inf"):
-                    score += best_food_score
+                score -= 500.0
+        elif my_len > opp_len and dist_to_opp_head <= 4:
+            score += (5 - dist_to_opp_head) * 10.0
 
-        # (E) 中央制圧＆壁際回避の軽いバイアス
-        center_dist = abs(next_pos[0] - center_x) + abs(next_pos[1] - center_y)
-        score += (center_max_dist - center_dist) * 1.0
+    # (D) 餌回収評価（安全餌は温存・接戦餌を優先）
+    if state.food:
+        hungry = me.health <= 35
+        behind_or_even = bool(alive_opps) and my_len <= max_opp_len
+        step_weight = 75.0 if hungry else (55.0 if behind_or_even else 42.0)
+        base_dist = width + height
 
-        # 次のターンの逃げ道数（自由度）も考慮する
-        exits = 0
-        for dx, dy in MOVE_DELTAS.values():
-            px, py = next_pos[0] + dx, next_pos[1] + dy
-            if _in_bounds(px, py, width, height) and (py * width + px) not in blocked:
-                exits += 1
-        score += exits * 4.0
+        best_food_score = float("-inf")
+        for fx, fy in state.food:
+            if not _in_bounds(fx, fy, width, height):
+                continue
+            f_idx = fy * width + fx
+            d_me = my_dist[f_idx]
+            if d_me == -1:
+                continue
+            d_opp = opp_dist[f_idx] if opp_dist is not None else -1
 
-        if score > best_score + 1e-6:
-            best_score = score
-            best_moves = [direction]
-        elif abs(score - best_score) <= 1e-6:
-            best_moves.append(direction)
+            if hungry or d_opp == -1:
+                bonus = 1.35 if hungry else 0.70
+            else:
+                margin = d_opp - d_me
+                if 0 <= margin <= 3 or (margin == 0 and my_len > max_opp_len):
+                    # 接戦の餌は放置すると相手に取られるため優先度を高くする
+                    bonus = 1.65
+                elif margin == 4:
+                    bonus = 1.20
+                elif margin >= 5:
+                    # 相手から遠くいつでも取れる安全餌は緊急度を落とす
+                    bonus = 0.55
+                else:
+                    bonus = 0.40
 
+            f_score = (base_dist - d_me) * step_weight * bonus
+            if f_score > best_food_score:
+                best_food_score = f_score
+
+        if best_food_score > float("-inf"):
+            score += best_food_score
+
+    # (E) 中央制圧＆次の逃げ道数（自由度）
+    center_x = width // 2
+    center_y = height // 2
+    center_dist = abs(my_head[0] - center_x) + abs(my_head[1] - center_y)
+    score += ((center_x + center_y) - center_dist) * 1.0
+
+    exits = 0
+    for dx, dy in MOVE_DELTAS.values():
+        px, py = my_head[0] + dx, my_head[1] + dy
+        if _in_bounds(px, py, width, height) and (py * width + px) not in my_blocked:
+            exits += 1
+    score += exits * 4.0
+
+    return score
+
+
+def _select_primary_opponent(state: _SimState) -> int | None:
+    """先読み時に敵対プレイヤーとして扱う最も近い生存相手のインデックスを返す。"""
+    my_head = state.snakes[0].body[0]
+    best_idx: int | None = None
+    best_dist = float("inf")
+    for idx in range(1, len(state.snakes)):
+        opp = state.snakes[idx]
+        if not opp.alive or not opp.body:
+            continue
+        d = _manhattan(my_head, opp.body[0])
+        if d < best_dist:
+            best_dist = d
+            best_idx = idx
+    return best_idx
+
+
+def _order_moves_toward_center(state: _SimState, snake_idx: int, moves: list[str]) -> list[str]:
+    """Alpha-Beta 枝刈り効率を上げるため中央寄りの手を先に並べる。"""
+    if len(moves) <= 1:
+        return moves
+    head = state.snakes[snake_idx].body[0]
+    cx, cy = state.width // 2, state.height // 2
+    return sorted(
+        moves,
+        key=lambda m: abs((head[0] + MOVE_DELTAS[m][0]) - cx) + abs((head[1] + MOVE_DELTAS[m][1]) - cy),
+    )
+
+
+def _minimax(
+    state: _SimState,
+    depth: int,
+    max_depth: int,
+    alpha: float,
+    beta: float,
+    deadline: float,
+) -> float:
+    """同時手番 Minimax（Alpha-Beta 枝刈り・時間制限付き）で盤面を先読み評価する。"""
+    me = state.snakes[0]
+    alive_opps = [s for s in state.snakes[1:] if s.alive and s.body]
+
+    if depth >= max_depth or not me.alive or (len(state.snakes) > 1 and not alive_opps):
+        return _evaluate_state(state, depth)
+
+    if time.perf_counter() >= deadline:
+        return _evaluate_state(state, depth)
+
+    my_moves = _order_moves_toward_center(state, 0, _get_safe_moves_for_snake(state, 0))
+    if not my_moves:
+        my_moves = [_fallback_direction(me)]
+
+    primary_opp_idx = _select_primary_opponent(state)
+
+    # 他の相手（3体以上対戦時の非主要相手）は安全手の先頭1手で近似する
+    base_other_moves: dict[int, str] = {}
+    for idx in range(1, len(state.snakes)):
+        if idx == primary_opp_idx or not state.snakes[idx].alive:
+            continue
+        other_safe = _get_safe_moves_for_snake(state, idx)
+        base_other_moves[idx] = other_safe[0] if other_safe else _fallback_direction(state.snakes[idx])
+
+    if primary_opp_idx is None:
+        best_val = float("-inf")
+        for my_move in my_moves:
+            next_state = _step_simulation(state, {0: my_move, **base_other_moves})
+            val = _minimax(next_state, depth + 1, max_depth, alpha, beta, deadline)
+            best_val = max(best_val, val)
+            alpha = max(alpha, best_val)
+            if alpha >= beta or time.perf_counter() >= deadline:
+                break
+        return best_val
+
+    opp_moves = _order_moves_toward_center(
+        state,
+        primary_opp_idx,
+        _get_safe_moves_for_snake(state, primary_opp_idx),
+    )
+    if not opp_moves:
+        opp_moves = [_fallback_direction(state.snakes[primary_opp_idx])]
+
+    best_val = float("-inf")
+    for my_move in my_moves:
+        worst_for_me = float("inf")
+        for opp_move in opp_moves:
+            turn_moves = {0: my_move, primary_opp_idx: opp_move, **base_other_moves}
+            next_state = _step_simulation(state, turn_moves)
+            val = _minimax(next_state, depth + 1, max_depth, alpha, beta, deadline)
+            worst_for_me = min(worst_for_me, val)
+            if worst_for_me <= alpha:
+                break
+            if time.perf_counter() >= deadline:
+                break
+
+        if worst_for_me > best_val:
+            best_val = worst_for_me
+        alpha = max(alpha, best_val)
+        if alpha >= beta or time.perf_counter() >= deadline:
+            break
+
+    return best_val
+
+
+def _choose_aggressive_move(game_state: typing.Dict) -> str:
+    """Voronoi餌支配・接戦餌優先・先読み探索を組み合わせて次の一手を決定する。"""
+    sim_state = _build_sim_state(game_state)
+    if sim_state is None:
+        return random.choice(VALID_MOVES)
+
+    my_safe_moves = _order_moves_toward_center(
+        sim_state,
+        0,
+        _get_safe_moves_for_snake(sim_state, 0),
+    )
+    if not my_safe_moves:
+        return random.choice(VALID_MOVES)
+    if len(my_safe_moves) == 1:
+        return my_safe_moves[0]
+
+    deadline = time.perf_counter() + SEARCH_TIME_LIMIT_SEC
+    primary_opp_idx = _select_primary_opponent(sim_state)
+
+    base_other_moves: dict[int, str] = {}
+    for idx in range(1, len(sim_state.snakes)):
+        if idx == primary_opp_idx or not sim_state.snakes[idx].alive:
+            continue
+        other_safe = _get_safe_moves_for_snake(sim_state, idx)
+        base_other_moves[idx] = other_safe[0] if other_safe else _fallback_direction(sim_state.snakes[idx])
+
+    best_score = float("-inf")
+    best_moves: list[str] = []
+    alpha = float("-inf")
+    beta = float("inf")
+
+    for my_move in my_safe_moves:
+        if primary_opp_idx is None:
+            next_state = _step_simulation(sim_state, {0: my_move, **base_other_moves})
+            move_score = _minimax(next_state, 1, SEARCH_DEPTH, alpha, beta, deadline)
+        else:
+            opp_moves = _order_moves_toward_center(
+                sim_state,
+                primary_opp_idx,
+                _get_safe_moves_for_snake(sim_state, primary_opp_idx),
+            )
+            if not opp_moves:
+                opp_moves = [_fallback_direction(sim_state.snakes[primary_opp_idx])]
+
+            move_score = float("inf")
+            for opp_move in opp_moves:
+                turn_moves = {0: my_move, primary_opp_idx: opp_move, **base_other_moves}
+                next_state = _step_simulation(sim_state, turn_moves)
+                val = _minimax(next_state, 1, SEARCH_DEPTH, alpha, beta, deadline)
+                if val < move_score:
+                    move_score = val
+                if move_score <= alpha:
+                    break
+                if time.perf_counter() >= deadline:
+                    break
+
+        if move_score > best_score + 1e-6:
+            best_score = move_score
+            best_moves = [my_move]
+        elif abs(move_score - best_score) <= 1e-6:
+            best_moves.append(my_move)
+
+        alpha = max(alpha, best_score)
+
+    if not best_moves:
+        return my_safe_moves[0]
     return best_moves[0] if len(best_moves) == 1 else random.choice(best_moves)
 
 
