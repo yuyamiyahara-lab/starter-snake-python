@@ -1943,10 +1943,15 @@ Battlesnake Duel ローカル確認用盤面 (Standard Rules / 11x11)
       document.getElementById('pad-pvp').classList.toggle('hidden', !isPvp);
       document.getElementById('pad-pvp').classList.toggle('flex', isPvp);
 
+      const aiTitleMap = {
+        aggressive: '相手（積極・圧力AI）',
+        aggressive_v2: '相手（積極・圧力AI ver2）',
+        simple: '相手（単純アルゴリズム）'
+      };
       document.getElementById('player-card-title').textContent = isPvp ? 'プレイヤー1（WASD）' : 'プレイヤー';
       document.getElementById('opponent-card-title').textContent = isPvp
         ? 'プレイヤー2（矢印キー）'
-        : (isAgg ? '相手（積極・圧力AI）' : '相手（単純アルゴリズム）');
+        : (aiTitleMap[aiProfile] || '相手（AI）');
 
       // 2P入力待機バッジ（入力方向は相手に見えないよう「入力済み」とだけ表示）
       const pPendingBadge = document.getElementById('player-pending-badge');
