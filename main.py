@@ -56,17 +56,22 @@ def build_blocked(snakes):
             blocked.update(body[:-1])
     return blocked
 
-    def opp_pressure(opps, blocked_after, nxt, my_len, w, h):
-    """nxt に動いた後の、相手の逃げ道の少なさを点数にする。"""
+def opp_pressure(opps, blocked_after, nxt, my_len, w, h):
+    #nxt に動いた後の、相手の逃げ道の少なさを点数にする。
     score = 0.0
     for o in opps:
         ox, oy = o["head"]["x"], o["head"]["y"]
         exits = 0.0
         for dx, dy in DIRS.values():
             c = (ox + dx, oy + dy)
-            if not (0 <= c[0] < w and 0 <= c[1] < h) or c in blocked_after:
+            if not (0 <= c[0] < w and 0 <= c[1] < h):
                 continue
-            # 自分の頭の隣のマスは、自分が長ければ相手にとって危険(半分で数える)
+            if c == nxt:
+                if o["length"] >= my_len:
+                    exits += 1      # 相手が長い/同じ → ここに入られると負け・相打ち
+                continue
+            if c in blocked_after:
+                continue
             if o["length"] < my_len and abs(c[0] - nxt[0]) + abs(c[1] - nxt[1]) == 1:
                 exits += 0.5
             else:
@@ -140,10 +145,19 @@ def move(game_state: typing.Dict) -> typing.Dict:
         mine = sum(1 for c, d in my_dist.items() if d < opp_dist.get(c, 999))
         theirs = sum(1 for c, d in opp_dist.items() if d < my_dist.get(c, 999))
         score += (mine - theirs)
+        score += opp_pressure(opps, blocked_after, nxt, my_len, w, h)
 
         # 自分が入れる空間が体より小さいと詰む
         if len(my_dist) < my_len:
-            score -= 500
+            score -= 300
+
+        next_free = sum(
+            1 for ddx, ddy in DIRS.values()
+            if 0 <= nxt[0] + ddx < w and 0 <= nxt[1] + ddy < h
+            and (nxt[0] + ddx, nxt[1] + ddy) not in blocked_after
+        )
+        if next_free == 0:
+            score -= 800
 
         # 追撃: 相手より長いとき(かつ体力に余裕があるとき)、相手の頭に近づく
         
@@ -162,6 +176,7 @@ def move(game_state: typing.Dict) -> typing.Dict:
                     if nxt in foods:
                         score += 20                     # 今すぐ食べられるなら加点
 
+        print(f"  {name}: mine={mine} theirs={theirs} score={score:.1f}")
         if score > best_score:
             best_move, best_score = name, score
 
