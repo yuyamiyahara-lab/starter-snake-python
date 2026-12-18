@@ -37,6 +37,29 @@ def _body(snake):
     return [(cell["x"], cell["y"]) for cell in snake["body"]]
 
 
+def _escape_distances(start, blocked, enemy_distances, own_length, enemy_lengths, width, height):
+    """相手に先に塞がれるマスを通らずに届く領域を数える。"""
+    distance = {start: 0}
+    queue = deque([start])
+    while queue:
+        cell = queue.popleft()
+        for neighbor in _neighbors(cell, width, height):
+            if neighbor in blocked or neighbor in distance:
+                continue
+            # startは自分が1手進んだ位置なので、ここまでの手数に1を足す。
+            arrival = distance[cell] + 2
+            blocked_by_enemy = False
+            for enemy_map, enemy_length in zip(enemy_distances, enemy_lengths):
+                enemy_arrival = enemy_map.get(neighbor, width * height + 1)
+                if enemy_arrival < arrival or (enemy_arrival == arrival and enemy_length >= own_length):
+                    blocked_by_enemy = True
+                    break
+            if not blocked_by_enemy:
+                distance[neighbor] = distance[cell] + 1
+                queue.append(neighbor)
+    return distance
+
+
 def _moved_body(body, destination, food):
     """自分が1歩動いた後の胴体。食べた場合は新しい尾を重ねる。"""
     moved = [destination] + body[:-1]
@@ -62,6 +85,11 @@ def _choose_move(game_state):
     for enemy_body in enemy_bodies:
         enemy_occupied.update(enemy_body[:-1])
     occupied.update(enemy_occupied)
+    enemy_distances = [
+        _distances(enemy_body[0], occupied, width, height)
+        for enemy_body in enemy_bodies
+    ]
+    enemy_lengths = [len(enemy_body) for enemy_body in enemy_bodies]
 
     # 相手の次の進入候補を列挙する。長さが同じか相手のほうが
     # 長い場合、そのマスで頭同士が重なる危険を避ける。
@@ -87,9 +115,12 @@ def _choose_move(game_state):
         # 1歩後の盤面で、次に尾が退くことも考えて空きを数える。
         blocked = set(moved[1:-1]) | enemy_occupied
         distances = _distances(destination, blocked, width, height)
-        area = len(distances)
-        exits = sum(cell not in blocked for cell in _neighbors(destination, width, height))
-        tail_reachable = moved[-1] in distances
+        escape_distances = _escape_distances(
+            destination, blocked, enemy_distances, len(moved), enemy_lengths, width, height
+        )
+        area = len(escape_distances)
+        exits = sum(cell in escape_distances for cell in _neighbors(destination, width, height))
+        tail_reachable = moved[-1] in escape_distances
         options.append({
             "move": direction,
             "cell": destination,
@@ -99,6 +130,7 @@ def _choose_move(game_state):
             "space_safe": area >= len(moved) + 2 or tail_reachable,
             "ate": destination in food,
             "distances": distances,
+            "escape_distances": escape_distances,
         })
 
     if not options:
@@ -119,11 +151,6 @@ def _choose_move(game_state):
     reachable_food = [cell for cell in sorted(food) if cell in current_distances]
     target = None
     if reachable_food:
-        enemy_distances = [
-            _distances(enemy_body[0], occupied, width, height)
-            for enemy_body in enemy_bodies
-        ]
-
         def food_priority(cell):
             own_distance = current_distances[cell]
             enemy_first = any(
@@ -144,7 +171,9 @@ def _choose_move(game_state):
             target = min(reachable_food, key=current_distances.get)
 
         def feeding_priority(option):
-            distance = option["distances"].get(target, width * height + 1)
+            distance = option["escape_distances"].get(target, width * height + 1)
+            if hungry and distance == width * height + 1:
+                distance = option["distances"].get(target, width * height + 1)
             if option["ate"]:
                 distance = 0
             return -distance, option["area"], option["exits"]
