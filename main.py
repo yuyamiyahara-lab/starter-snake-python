@@ -193,26 +193,44 @@ def move(game_state: typing.Dict) -> typing.Dict:
                       for dist, size in opponents), default=width * height)
         candidates.append((margin, -my_distance, first_step))
 
-    best_food = max(candidates) if candidates else None
+    winning_food = [candidate for candidate in candidates if candidate[0] >= 0]
+    # Among apples we can win, prefer the nearest one; use the lead as a tiebreaker.
+    best_food = (max(winning_food, key=lambda candidate: (candidate[1], candidate[0]))
+                 if winning_food else (max(candidates) if candidates else None))
     food_step = best_food[2] if best_food else None
     food_distance = -best_food[1] if best_food else None
     food_margin = best_food[0] if best_food else None
 
-    # When we are longer, route toward a square next to a smaller opponent's
-    # head. This creates head-to-head pressure while retaining room to escape.
+    # With a clear size lead, approach from the side opposite the nearest edge
+    # to pressure the opponent toward that edge.
     attack_routes = []
     for snake in snakes:
-        if len(my_body) <= len(snake["body"]):
+        if len(my_body) < max(6, len(snake["body"]) + 2):
             continue
         enemy_head = (snake["body"][0]["x"], snake["body"][0]["y"])
+        edge_steps = [
+            (enemy_head[0], (-1, 0)),
+            (width - 1 - enemy_head[0], (1, 0)),
+            (enemy_head[1], (0, -1)),
+            (height - 1 - enemy_head[1], (0, 1)),
+        ]
+        _, toward_edge = min(edge_steps, key=lambda item: item[0])
+        behind = (enemy_head[0] - toward_edge[0], enemy_head[1] - toward_edge[1])
+        distance, first_step = None, None
+        if (0 <= behind[0] < width and 0 <= behind[1] < height
+                and behind not in occupied):
+            distance, first_step = shortest_path(head, behind, width, height, occupied)
+
+        # If the preferred herding square is blocked, approach another side.
         attack_squares = []
         for dx, dy in directions.values():
             square = (enemy_head[0] + dx, enemy_head[1] + dy)
             if (0 <= square[0] < width and 0 <= square[1] < height
-                    and square not in occupied):
+                    and square not in occupied and square != behind):
                 attack_squares.append(square)
-        distance, first_step = shortest_path_to_any(
-            head, attack_squares, width, height, occupied)
+        if distance is None:
+            distance, first_step = shortest_path_to_any(
+                head, attack_squares, width, height, occupied)
         if distance is not None and first_step:
             attack_routes.append((distance, first_step, snake))
 
@@ -224,7 +242,7 @@ def move(game_state: typing.Dict) -> typing.Dict:
             for name, pos in safe_moves)
         # Favor a nearby attack when we have a size advantage. Low health still
         # makes food the priority unless the opponent is within striking range.
-        attack_range = 6 if health > 70 else 3
+        attack_range = 7 if health > 70 else 3
         food_is_urgent = health <= 45
         if (attack_is_safe and attack_distance <= attack_range
                 and (not food_is_urgent or attack_distance <= 1)):
@@ -233,9 +251,8 @@ def move(game_state: typing.Dict) -> typing.Dict:
                     print(f"MOVE {game_state['turn']}: {name}; attacking={target_snake['id']}")
                     return {"move": name}
 
-    # Eat a nearby item when it is safe and we are likely to arrive first;
-    # otherwise the Hamiltonian route is a safer way to preserve territory.
-    if food_step and (health <= 65 or (food_distance <= 2 and food_margin >= 0)):
+    # Take an apple we can beat an opponent to, then resume the cycle.
+    if food_step and (health <= 65 or (food_distance <= 4 and food_margin >= 0)):
         for name, _ in safe_moves:
             if name == food_step:
                 return {"move": name}
