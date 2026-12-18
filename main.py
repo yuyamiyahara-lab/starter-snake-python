@@ -612,7 +612,7 @@ def info() -> typing.Dict:
     return {
         "apiversion": "1",
         "author": "",  # TODO: Your Battlesnake Username
-        "color": "#6f4b3e",  # TODO: Choose color
+        "color": "#00aa00",  # TODO: Choose color
         "head": "flytrap",  # TODO: Choose head
         "tail": "mouse",  # TODO: Choose tail
     }
