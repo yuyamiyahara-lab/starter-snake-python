@@ -254,7 +254,7 @@ def _step_simulation(state: _SimState, moves: dict[int, str]) -> _SimState:
     )
 
 
-def _evaluate_state(state: _SimState, depth_from_root: int) -> float:
+def _evaluate_state(state: _SimState, depth_from_root: int, root_my_len: int = 0) -> float:
     """盤面状態を自分（snakes[0]）視点で静的評価する。"""
     me = state.snakes[0]
     alive_opps = [s for s in state.snakes[1:] if s.alive and s.body]
@@ -271,6 +271,11 @@ def _evaluate_state(state: _SimState, depth_from_root: int) -> float:
     width = state.width
     height = state.height
 
+    # 探索中に実際に餌を食べて体長が増えた分へ十分な報酬を与える（残存餌スコアに負けない重み）
+    score = 0.0
+    if root_my_len > 0 and my_len > root_my_len:
+        score += (my_len - root_my_len) * 2200.0
+
     # 障害物セット（頭を除く胴体。頭はそれぞれの BFS 始点として開ける）
     blocked: set[int] = set()
     for sx, sy in me.body[1:]:
@@ -280,8 +285,6 @@ def _evaluate_state(state: _SimState, depth_from_root: int) -> float:
         for sx, sy in opp.body[1:]:
             if _in_bounds(sx, sy, width, height):
                 blocked.add(sy * width + sx)
-
-    score = 0.0
 
     # (A) 到達可能空間（Flood Fill）による袋小路回避
     my_blocked = set(blocked)
@@ -397,8 +400,8 @@ def _evaluate_state(state: _SimState, depth_from_root: int) -> float:
                 elif margin == 4:
                     bonus = 1.20
                 elif margin >= 5:
-                    # 相手から遠くいつでも取れる安全餌は緊急度を落とす
-                    bonus = 0.55
+                    # リードしているときは安全餌を温存し、そうでなければほどよく回収を狙う
+                    bonus = 0.60 if my_len > max_opp_len else 0.95
                 else:
                     bonus = 0.40
 
@@ -454,16 +457,17 @@ def _minimax(
     alpha: float,
     beta: float,
     deadline: float,
+    root_my_len: int = 0,
 ) -> float:
     """同時手番 Minimax（Alpha-Beta 枝刈り・時間制限付き）で盤面を先読み評価する。"""
     me = state.snakes[0]
     alive_opps = [s for s in state.snakes[1:] if s.alive and s.body]
 
     if depth >= max_depth or not me.alive or (len(state.snakes) > 1 and not alive_opps):
-        return _evaluate_state(state, depth)
+        return _evaluate_state(state, depth, root_my_len)
 
     if time.perf_counter() >= deadline:
-        return _evaluate_state(state, depth)
+        return _evaluate_state(state, depth, root_my_len)
 
     my_moves = _order_moves_toward_center(state, 0, _get_safe_moves_for_snake(state, 0))
     if not my_moves:
@@ -483,7 +487,7 @@ def _minimax(
         best_val = float("-inf")
         for my_move in my_moves:
             next_state = _step_simulation(state, {0: my_move, **base_other_moves})
-            val = _minimax(next_state, depth + 1, max_depth, alpha, beta, deadline)
+            val = _minimax(next_state, depth + 1, max_depth, alpha, beta, deadline, root_my_len)
             best_val = max(best_val, val)
             alpha = max(alpha, best_val)
             if alpha >= beta or time.perf_counter() >= deadline:
@@ -504,7 +508,7 @@ def _minimax(
         for opp_move in opp_moves:
             turn_moves = {0: my_move, primary_opp_idx: opp_move, **base_other_moves}
             next_state = _step_simulation(state, turn_moves)
-            val = _minimax(next_state, depth + 1, max_depth, alpha, beta, deadline)
+            val = _minimax(next_state, depth + 1, max_depth, alpha, beta, deadline, root_my_len)
             worst_for_me = min(worst_for_me, val)
             if worst_for_me <= alpha:
                 break
@@ -538,6 +542,7 @@ def _choose_aggressive_move(game_state: typing.Dict) -> str:
 
     deadline = time.perf_counter() + SEARCH_TIME_LIMIT_SEC
     primary_opp_idx = _select_primary_opponent(sim_state)
+    root_my_len = len(sim_state.snakes[0].body)
 
     base_other_moves: dict[int, str] = {}
     for idx in range(1, len(sim_state.snakes)):
@@ -554,7 +559,7 @@ def _choose_aggressive_move(game_state: typing.Dict) -> str:
     for my_move in my_safe_moves:
         if primary_opp_idx is None:
             next_state = _step_simulation(sim_state, {0: my_move, **base_other_moves})
-            move_score = _minimax(next_state, 1, SEARCH_DEPTH, alpha, beta, deadline)
+            move_score = _minimax(next_state, 1, SEARCH_DEPTH, alpha, beta, deadline, root_my_len)
         else:
             opp_moves = _order_moves_toward_center(
                 sim_state,
@@ -568,7 +573,7 @@ def _choose_aggressive_move(game_state: typing.Dict) -> str:
             for opp_move in opp_moves:
                 turn_moves = {0: my_move, primary_opp_idx: opp_move, **base_other_moves}
                 next_state = _step_simulation(sim_state, turn_moves)
-                val = _minimax(next_state, 1, SEARCH_DEPTH, alpha, beta, deadline)
+                val = _minimax(next_state, 1, SEARCH_DEPTH, alpha, beta, deadline, root_my_len)
                 if val < move_score:
                     move_score = val
                 if move_score <= alpha:

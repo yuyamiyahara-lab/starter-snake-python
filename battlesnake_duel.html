@@ -1115,7 +1115,7 @@ Battlesnake Duel ローカル確認用盤面 (Standard Rules / 11x11)
       return { snakes: nextSnakes, food: nextFood };
     }
 
-    function evaluateAiV2State(state, depthFromRoot) {
+    function evaluateAiV2State(state, depthFromRoot, rootMyLen = 0) {
       const mySnake = state.snakes[1];
       const oppSnake = state.snakes[0];
 
@@ -1142,6 +1142,9 @@ Battlesnake Duel ローカル確認用盤面 (Standard Rules / 11x11)
       }
 
       let score = 0;
+      if (rootMyLen > 0 && myLen > rootMyLen) {
+        score += (myLen - rootMyLen) * 2200;
+      }
 
       // (A) Flood Fill による袋小路回避
       const myBlocked = new Set(blocked);
@@ -1243,7 +1246,7 @@ Battlesnake Duel ローカル確認用盤面 (Standard Rules / 11x11)
             } else if (margin === 4) {
               bonus = 1.20;
             } else if (margin >= 5) {
-              bonus = 0.55;
+              bonus = myLen > oppLen ? 0.60 : 0.95;
             } else {
               bonus = 0.40;
             }
@@ -1268,12 +1271,12 @@ Battlesnake Duel ローカル確認用盤面 (Standard Rules / 11x11)
       return score;
     }
 
-    function minimaxAiV2(state, depth, maxDepth, alpha, beta, deadline) {
+    function minimaxAiV2(state, depth, maxDepth, alpha, beta, deadline, rootMyLen = 0) {
       if (depth >= maxDepth || !state.snakes[1].alive || !state.snakes[0].alive) {
-        return evaluateAiV2State(state, depth);
+        return evaluateAiV2State(state, depth, rootMyLen);
       }
       if (performance.now() >= deadline) {
-        return evaluateAiV2State(state, depth);
+        return evaluateAiV2State(state, depth, rootMyLen);
       }
 
       let myMoves = orderMovesCenter(state, 1, getSafeMovesForSim(state, 1));
@@ -1290,7 +1293,7 @@ Battlesnake Duel ローカル確認用盤面 (Standard Rules / 11x11)
         let worstForMe = Infinity;
         for (const oppMove of oppMoves) {
           const nextState = stepSimTurnV2(state, myMove, oppMove);
-          const val = minimaxAiV2(nextState, depth + 1, maxDepth, alpha, beta, deadline);
+          const val = minimaxAiV2(nextState, depth + 1, maxDepth, alpha, beta, deadline, rootMyLen);
           if (val < worstForMe) worstForMe = val;
           if (worstForMe <= alpha || performance.now() >= deadline) break;
         }
@@ -1316,6 +1319,7 @@ Battlesnake Duel ローカル確認用盤面 (Standard Rules / 11x11)
       }
 
       const deadline = performance.now() + AI_V2_TIME_LIMIT_MS;
+      const rootMyLen = state.snakes[1].body.length;
       let bestScore = -Infinity;
       let bestMoves = [];
       let alpha = -Infinity;
@@ -1325,7 +1329,7 @@ Battlesnake Duel ローカル確認用盤面 (Standard Rules / 11x11)
         let moveScore = Infinity;
         for (const oppMove of oppSafeMoves) {
           const nextState = stepSimTurnV2(state, myMove, oppMove);
-          const val = minimaxAiV2(nextState, 1, AI_V2_SEARCH_DEPTH, alpha, beta, deadline);
+          const val = minimaxAiV2(nextState, 1, AI_V2_SEARCH_DEPTH, alpha, beta, deadline, rootMyLen);
           if (val < moveScore) moveScore = val;
           if (moveScore <= alpha || performance.now() >= deadline) break;
         }
