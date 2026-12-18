@@ -389,21 +389,30 @@ def _evaluate_state(state: _SimState, depth_from_root: int, root_my_len: int = 0
             if d_me == -1:
                 continue
             d_opp = opp_dist[f_idx] if opp_dist is not None else -1
+            can_win_food = (
+                d_opp == -1
+                or d_me < d_opp
+                or (d_me == d_opp and my_len > max_opp_len)
+            )
 
-            if hungry or d_opp == -1:
-                bonus = 1.35 if hungry else 0.70
+            if not hungry and not can_win_food:
+                # 先着できない（または非リードで同着の）餌は無視する
+                continue
+
+            if hungry:
+                bonus = 1.50 if can_win_food else 1.15
+            elif d_opp == -1:
+                bonus = 1.00
             else:
                 margin = d_opp - d_me
-                if 0 <= margin <= 3 or (margin == 0 and my_len > max_opp_len):
-                    # 接戦の餌は放置すると相手に取られるため優先度を高くする
+                if margin <= 3:
+                    # 先着・リード同着できる接戦餌は優先して取りに行く
                     bonus = 1.65
                 elif margin == 4:
                     bonus = 1.20
-                elif margin >= 5:
-                    # リードしているときは安全餌を温存し、そうでなければほどよく回収を狙う
-                    bonus = 0.60 if my_len > max_opp_len else 0.95
                 else:
-                    bonus = 0.40
+                    # 相手から遠くいつでも取れる安全餌は緊急度をやや抑える
+                    bonus = 0.85
 
             f_score = (base_dist - d_me) * step_weight * bonus
             if f_score > best_food_score:

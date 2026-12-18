@@ -1235,20 +1235,25 @@ Battlesnake Duel ローカル確認用盤面 (Standard Rules / 11x11)
           const dMe = myBfs.dist[fIdx];
           if (dMe === -1) continue;
           const dOpp = oppBfs.dist[fIdx];
+          const canWinFood = dOpp === -1 || dMe < dOpp || (dMe === dOpp && myLen > oppLen);
+
+          if (!hungry && !canWinFood) {
+            continue;
+          }
 
           let bonus;
-          if (hungry || dOpp === -1) {
-            bonus = hungry ? 1.35 : 0.70;
+          if (hungry) {
+            bonus = canWinFood ? 1.50 : 1.15;
+          } else if (dOpp === -1) {
+            bonus = 1.00;
           } else {
             const margin = dOpp - dMe;
-            if ((margin >= 0 && margin <= 3) || (margin === 0 && myLen > oppLen)) {
+            if (margin <= 3) {
               bonus = 1.65;
             } else if (margin === 4) {
               bonus = 1.20;
-            } else if (margin >= 5) {
-              bonus = myLen > oppLen ? 0.60 : 0.95;
             } else {
-              bonus = 0.40;
+              bonus = 0.85;
             }
           }
 
