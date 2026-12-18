@@ -24,7 +24,8 @@ MOVE_DELTAS: dict[str, tuple[int, int]] = {
     "right": (1, 0),
 }
 
-SEARCH_DEPTH = 2
+MIN_SEARCH_DEPTH = 2
+MAX_SEARCH_DEPTH = 4
 SEARCH_TIME_LIMIT_SEC = 0.15
 
 
@@ -286,7 +287,7 @@ def _evaluate_state(state: _SimState, depth_from_root: int, root_my_len: int = 0
             if _in_bounds(sx, sy, width, height):
                 blocked.add(sy * width + sx)
 
-    # (A) 到達可能空間（Flood Fill）による袋小路回避
+    # (A) 到達可能空間（Flood Fill）と尻尾到達性による袋小路回避
     my_blocked = set(blocked)
     my_blocked.discard(my_head[1] * width + my_head[0])
     for opp in alive_opps:
@@ -295,10 +296,30 @@ def _evaluate_state(state: _SimState, depth_from_root: int, root_my_len: int = 0
             my_blocked.add(oh[1] * width + oh[0])
 
     my_dist, reachable = _bfs_distances([my_head], width, height, my_blocked)
+
+    # 自分の尻尾の隣に到達できるか（尻尾を追って時間稼ぎ・脱出できる余地があるか）
+    my_tail = me.body[-1]
+    can_reach_tail = False
+    for dx, dy in MOVE_DELTAS.values():
+        tx, ty = my_tail[0] + dx, my_tail[1] + dy
+        if _in_bounds(tx, ty, width, height) and my_dist[ty * width + tx] != -1:
+            can_reach_tail = True
+            break
+
     if reachable < my_len:
-        score -= 800.0 - reachable * 20.0
+        if can_reach_tail:
+            # 尻尾に逃げて粘れる余地はあるが危険な狭い空間
+            score -= 1200.0 - reachable * 30.0
+        else:
+            # 尻尾にも届かず確実に詰む袋小路（餌報酬より重い致命的ペナルティ）
+            score -= 6000.0 - reachable * 50.0
     else:
         score += min(reachable, 40) * 1.5
+        warn_limit = my_len * 1.3
+        if reachable < warn_limit:
+            # 余裕空間が少ない場合は外周への追い込みを警戒して減点する
+            tight_penalty = (warn_limit - reachable) * 60.0
+            score -= tight_penalty * (0.5 if can_reach_tail else 1.0)
 
     # (B) 簡易 Voronoi（支配マス数 + 支配餌数）
     opp_dist: list[int] | None = None
@@ -560,46 +581,68 @@ def _choose_aggressive_move(game_state: typing.Dict) -> str:
         other_safe = _get_safe_moves_for_snake(sim_state, idx)
         base_other_moves[idx] = other_safe[0] if other_safe else _fallback_direction(sim_state.snakes[idx])
 
-    best_score = float("-inf")
-    best_moves: list[str] = []
-    alpha = float("-inf")
-    beta = float("inf")
+    opp_moves: list[str] = []
+    if primary_opp_idx is not None:
+        opp_moves = _order_moves_toward_center(
+            sim_state,
+            primary_opp_idx,
+            _get_safe_moves_for_snake(sim_state, primary_opp_idx),
+        )
+        if not opp_moves:
+            opp_moves = [_fallback_direction(sim_state.snakes[primary_opp_idx])]
 
-    for my_move in my_safe_moves:
-        if primary_opp_idx is None:
-            next_state = _step_simulation(sim_state, {0: my_move, **base_other_moves})
-            move_score = _minimax(next_state, 1, SEARCH_DEPTH, alpha, beta, deadline, root_my_len)
-        else:
-            opp_moves = _order_moves_toward_center(
-                sim_state,
-                primary_opp_idx,
-                _get_safe_moves_for_snake(sim_state, primary_opp_idx),
-            )
-            if not opp_moves:
-                opp_moves = [_fallback_direction(sim_state.snakes[primary_opp_idx])]
+    best_moves: list[str] = [my_safe_moves[0]]
+    ordered_moves = list(my_safe_moves)
 
-            move_score = float("inf")
-            for opp_move in opp_moves:
-                turn_moves = {0: my_move, primary_opp_idx: opp_move, **base_other_moves}
-                next_state = _step_simulation(sim_state, turn_moves)
-                val = _minimax(next_state, 1, SEARCH_DEPTH, alpha, beta, deadline, root_my_len)
-                if val < move_score:
-                    move_score = val
-                if move_score <= alpha:
-                    break
-                if time.perf_counter() >= deadline:
-                    break
+    # 反復深化：時間制限内で深さ2〜4まで探索し、完走した最深の結果を採用する
+    for target_depth in range(MIN_SEARCH_DEPTH, MAX_SEARCH_DEPTH + 1):
+        if target_depth > MIN_SEARCH_DEPTH and time.perf_counter() >= deadline:
+            break
 
-        if move_score > best_score + 1e-6:
-            best_score = move_score
-            best_moves = [my_move]
-        elif abs(move_score - best_score) <= 1e-6:
-            best_moves.append(my_move)
+        depth_best_score = float("-inf")
+        depth_best_moves: list[str] = []
+        alpha = float("-inf")
+        beta = float("inf")
+        aborted = False
 
-        alpha = max(alpha, best_score)
+        for my_move in ordered_moves:
+            if target_depth > MIN_SEARCH_DEPTH and time.perf_counter() >= deadline:
+                aborted = True
+                break
 
-    if not best_moves:
-        return my_safe_moves[0]
+            if primary_opp_idx is None:
+                next_state = _step_simulation(sim_state, {0: my_move, **base_other_moves})
+                move_score = _minimax(next_state, 1, target_depth, alpha, beta, deadline, root_my_len)
+            else:
+                move_score = float("inf")
+                for opp_move in opp_moves:
+                    turn_moves = {0: my_move, primary_opp_idx: opp_move, **base_other_moves}
+                    next_state = _step_simulation(sim_state, turn_moves)
+                    val = _minimax(next_state, 1, target_depth, alpha, beta, deadline, root_my_len)
+                    if val < move_score:
+                        move_score = val
+                    if move_score <= alpha:
+                        break
+                    if target_depth > MIN_SEARCH_DEPTH and time.perf_counter() >= deadline:
+                        aborted = True
+                        break
+
+            if aborted:
+                break
+
+            if move_score > depth_best_score + 1e-6:
+                depth_best_score = move_score
+                depth_best_moves = [my_move]
+            elif abs(move_score - depth_best_score) <= 1e-6:
+                depth_best_moves.append(my_move)
+
+            alpha = max(alpha, depth_best_score)
+
+        if not aborted and depth_best_moves:
+            best_moves = depth_best_moves
+            # 次の深さでは前回良かった手を先に探索して枝刈り効率を高める
+            ordered_moves = depth_best_moves + [m for m in ordered_moves if m not in depth_best_moves]
+
     return best_moves[0] if len(best_moves) == 1 else random.choice(best_moves)
 
 
