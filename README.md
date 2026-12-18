@@ -1,59 +1,33 @@
-# Battlesnake Python Starter Project
+# 12班 Duel 沼田智也の戦略B
 
-An official Battlesnake template written in Python. Get started at [play.battlesnake.com](https://play.battlesnake.com).
+相手の次の進入候補を避け、体力と体長差で餌取りを切り替えるDuel用の蛇です。
 
-![Battlesnake Logo](https://media.battlesnake.com/social/StarterSnakeGitHubRepos_Python.png)
+## 戦略
 
-This project is a great starting point for anyone wanting to program their first Battlesnake in Python. It can be run locally or easily deployed to a cloud provider of your choosing. See the [Battlesnake API Docs](https://docs.battlesnake.com/api) for more detail. 
+1. 壁と双方の胴体への衝突を避ける。
+2. 相手が自分以上の長さの場合、相手の頭が次に入れるマスを避ける。
+3. 自分が1歩動いた後の盤面で、BFSにより空き領域と餌までの距離を調べる。
+4. 餌を食べたときは、成長した胴体で空き領域と出口を確認する。
+5. 体力が餌までの距離＋12以下、または相手以下の体長なら餌を優先する。
+6. それ以外は、広さと次の移動の選択肢を優先する。
 
-[![Run on Replit](https://repl.it/badge/github/BattlesnakeOfficial/starter-snake-python)](https://replit.com/@Battlesnake/starter-snake-python)
+上下左右の候補を比較して毎ターン判断します。
 
-## Technologies Used
+## 動かし方
 
-This project uses [Python 3](https://www.python.org/) and [Flask](https://flask.palletsprojects.com/). It also comes with an optional [Dockerfile](https://docs.docker.com/engine/reference/builder/) to help with deployment.
+Python 3.13で動作確認しています。
 
-## Run Your Battlesnake
+    python -m pip install -r requirements.txt
+    python main.py
 
-Install dependencies using pip
+サーバーは標準でポート8000に起動します。ポートは環境変数 PORT で変更できます。
 
-```sh
-pip install -r requirements.txt
-```
+Battlesnake CLIで11×11のStandardの対戦に参加させてください。
 
-Start your Battlesnake
+    battlesnake play -W 11 -H 11 -g standard -t 500 --name numata --url http://localhost:8000 --name opponent --url http://localhost:8001 --browser
 
-```sh
-python main.py
-```
+http://localhost:8001 は対戦相手のURLへ置き換えてください。
 
-You should see the following output once it is running
+## 検証
 
-```sh
-Running your Battlesnake at http://0.0.0.0:8000
- * Serving Flask app 'My Battlesnake'
- * Debug mode: off
-```
-
-Open [localhost:8000](http://localhost:8000) in your browser and you should see
-
-```json
-{"apiversion":"1","author":"","color":"#888888","head":"default","tail":"default"}
-```
-
-## Play a Game Locally
-
-Install the [Battlesnake CLI](https://github.com/BattlesnakeOfficial/rules/tree/main/cli)
-* You can [download compiled binaries here](https://github.com/BattlesnakeOfficial/rules/releases)
-* or [install as a go package](https://github.com/BattlesnakeOfficial/rules/tree/main/cli#installation) (requires Go 1.18 or higher)
-
-Command to run a local game
-
-```sh
-battlesnake play -W 11 -H 11 --name 'Python Starter Project' --url http://localhost:8000 -g solo --browser
-```
-
-## Next Steps
-
-Continue with the [Battlesnake Quickstart Guide](https://docs.battlesnake.com/quickstart) to customize and improve your Battlesnake's behavior.
-
-**Note:** To play games on [play.battlesnake.com](https://play.battlesnake.com) you'll need to deploy your Battlesnake to a live web server OR use a port forwarding tool like [ngrok](https://ngrok.com/) to access your server locally.
+12月18日に feature/duel-yuya のコミット b86855b と500ms設定で配置を入れ替えて2戦し、1勝1敗でした。APIエラーとタイムアウトはありませんでした。

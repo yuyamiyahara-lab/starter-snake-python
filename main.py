@@ -1,107 +1,190 @@
-# Welcome to
-# __________         __    __  .__                               __
-# \______   \_____ _/  |__/  |_|  |   ____   ______ ____ _____  |  | __ ____
-#  |    |  _/\__  \\   __\   __\  | _/ __ \ /  ___//    \\__  \ |  |/ // __ \
-#  |    |   \ / __ \|  |  |  | |  |_\  ___/ \___ \|   |  \/ __ \|    <\  ___/
-#  |________/(______/__|  |__| |____/\_____>______>___|__(______/__|__\\_____>
-#
-# This file can be a nice home for your Battlesnake logic and helper functions.
-#
-# To get you started we've included code to prevent your Battlesnake from moving backwards.
-# For more info see docs.battlesnake.com
+# 12班 / Duel個人練習用 / Python 3.13で動作確認
+# 戦略B: 衝突回避、空き領域、体力と体長による餌取り、食後の出口確認。
+# 探索は標準ライブラリのみ。直接起動時は同梱server.pyとFlaskを使用。
 
-import random
-import typing
+from collections import deque
+from time import perf_counter
 
 
-# info is called when you create your Battlesnake on play.battlesnake.com
-# and controls your Battlesnake's appearance
-# TIP: If you open your Battlesnake URL in a browser you should see this data
-def info() -> typing.Dict:
-    print("INFO")
+DIRECTIONS = (("up", 0, 1), ("down", 0, -1), ("left", -1, 0), ("right", 1, 0))
+FOOD_MARGIN = 12
 
+
+def _neighbors(cell, width, height):
+    x, y = cell
+    return [
+        (x + dx, y + dy)
+        for _, dx, dy in DIRECTIONS
+        if 0 <= x + dx < width and 0 <= y + dy < height
+    ]
+
+
+def _distances(start, blocked, width, height):
+    """壁と胴体を避け、各空きマスまでの距離をBFSで数える。"""
+    distance = {start: 0}
+    queue = deque([start])
+    while queue:
+        cell = queue.popleft()
+        for neighbor in _neighbors(cell, width, height):
+            if neighbor in blocked or neighbor in distance:
+                continue
+            distance[neighbor] = distance[cell] + 1
+            queue.append(neighbor)
+    return distance
+
+
+def _body(snake):
+    return [(cell["x"], cell["y"]) for cell in snake["body"]]
+
+
+def _moved_body(body, destination, food):
+    """自分が1歩動いた後の胴体。食べた場合は新しい尾を重ねる。"""
+    moved = [destination] + body[:-1]
+    if destination in food:
+        moved.append(moved[-1])
+    return moved
+
+
+def _choose_move(game_state):
+    board = game_state["board"]
+    width, height = board["width"], board["height"]
+    own = game_state["you"]
+    body = _body(own)
+    head = body[0]
+    food = {(cell["x"], cell["y"]) for cell in board["food"]}
+    opponents = [snake for snake in board["snakes"] if snake["id"] != own["id"]]
+    enemy_bodies = [_body(snake) for snake in opponents]
+
+    # 直後に尾が退くマスは入れる。尾が重なっていれば末尾を1つ
+    # 除いても座標が残るので、成長直後の衝突を防げる。
+    occupied = set(body[:-1])
+    enemy_occupied = set()
+    for enemy_body in enemy_bodies:
+        enemy_occupied.update(enemy_body[:-1])
+    occupied.update(enemy_occupied)
+
+    # 相手の次の進入候補を列挙する。長さが同じか相手のほうが
+    # 長い場合、そのマスで頭同士が重なる危険を避ける。
+    threats = set()
+    for snake, enemy_body in zip(opponents, enemy_bodies):
+        if len(enemy_body) < len(body):
+            continue
+        for cell in _neighbors(enemy_body[0], width, height):
+            if cell not in occupied:
+                threats.add(cell)
+
+    options = []
+    for direction, dx, dy in DIRECTIONS:
+        destination = (head[0] + dx, head[1] + dy)
+        x, y = destination
+        if not (0 <= x < width and 0 <= y < height):
+            continue
+        if destination in occupied:
+            continue
+        if own["health"] <= 1 and destination not in food:
+            continue
+        moved = _moved_body(body, destination, food)
+        # 1歩後の盤面で、次に尾が退くことも考えて空きを数える。
+        blocked = set(moved[1:-1]) | enemy_occupied
+        distances = _distances(destination, blocked, width, height)
+        area = len(distances)
+        exits = sum(cell not in blocked for cell in _neighbors(destination, width, height))
+        tail_reachable = moved[-1] in distances
+        options.append({
+            "move": direction,
+            "cell": destination,
+            "area": area,
+            "exits": exits,
+            "head_safe": destination not in threats,
+            "space_safe": area >= len(moved) + 2 or tail_reachable,
+            "ate": destination in food,
+            "distances": distances,
+        })
+
+    if not options:
+        return "up", "no-safe-move"
+
+    head_safe = [option for option in options if option["head_safe"]]
+    if head_safe:
+        options = head_safe
+    space_safe = [option for option in options if option["space_safe"]]
+    if space_safe:
+        options = space_safe
+    else:
+        # 全候補が狭いなら、動けるマスが最も多い候補へ退避する。
+        largest = max(option["area"] for option in options)
+        options = [option for option in options if option["area"] == largest]
+
+    current_distances = _distances(head, occupied, width, height)
+    reachable_food = [cell for cell in sorted(food) if cell in current_distances]
+    target = None
+    if reachable_food:
+        enemy_distances = [
+            _distances(enemy_body[0], occupied, width, height)
+            for enemy_body in enemy_bodies
+        ]
+
+        def food_priority(cell):
+            own_distance = current_distances[cell]
+            enemy_first = any(
+                distance.get(cell, width * height + 1) < own_distance
+                for distance in enemy_distances
+            )
+            return enemy_first, own_distance
+
+        target = min(reachable_food, key=food_priority)
+
+    nearest_food = min((current_distances[cell] for cell in reachable_food), default=width * height)
+    hungry = own["health"] <= nearest_food + FOOD_MARGIN
+    enemy_length = max((len(enemy_body) for enemy_body in enemy_bodies), default=0)
+    need_growth = bool(opponents) and len(body) <= enemy_length
+
+    if target is not None and (hungry or need_growth):
+        if hungry:
+            target = min(reachable_food, key=current_distances.get)
+
+        def feeding_priority(option):
+            distance = option["distances"].get(target, width * height + 1)
+            if option["ate"]:
+                distance = 0
+            return -distance, option["area"], option["exits"]
+
+        chosen = max(options, key=feeding_priority)
+        mode = "food-for-health" if hungry else "food-for-length"
+    else:
+        def space_priority(option):
+            x, y = option["cell"]
+            center_distance = abs(2 * x - width + 1) + abs(2 * y - height + 1)
+            return option["area"], option["exits"], not option["ate"], -center_distance
+
+        chosen = max(options, key=space_priority)
+        mode = "keep-space"
+    return chosen["move"], mode
+
+
+def info():
     return {
-        "apiversion": "1",
-        "author": "",  # TODO: Your Battlesnake Username
-        "color": "#6f4b3e",  # TODO: Choose color
-        "head": "flytrap",  # TODO: Choose head
-        "tail": "mouse",  # TODO: Choose tail
+        "apiversion": "1", "author": "group-12", "color": "#296f9b",
+        "head": "flytrap", "tail": "mouse",
     }
 
 
-# start is called when your Battlesnake begins a game
-def start(game_state: typing.Dict):
-    print("GAME START")
+def start(game_state):
+    pass
 
 
-# end is called when your Battlesnake finishes a game
-def end(game_state: typing.Dict):
-    print("GAME OVER\n")
+def end(game_state):
+    pass
 
 
-# move is called on every turn and returns your next move
-# Valid moves are "up", "down", "left", or "right"
-# See https://docs.battlesnake.com/api/example-move for available data
-def move(game_state: typing.Dict) -> typing.Dict:
-
-    is_move_safe = {"up": True, "down": True, "left": True, "right": True}
-
-    # We've included code to prevent your Battlesnake from moving backwards
-    my_head = game_state["you"]["body"][0]  # Coordinates of your head
-    my_neck = game_state["you"]["body"][1]  # Coordinates of your "neck"
-
-    if my_neck["x"] < my_head["x"]:  # Neck is left of head, don't move left
-        is_move_safe["left"] = False
-
-    elif my_neck["x"] > my_head["x"]:  # Neck is right of head, don't move right
-        is_move_safe["right"] = False
-
-    elif my_neck["y"] < my_head["y"]:  # Neck is below head, don't move down
-        is_move_safe["down"] = False
-
-    elif my_neck["y"] > my_head["y"]:  # Neck is above head, don't move up
-        is_move_safe["up"] = False
-
-    # 盤面の外へ出る方向を禁止する。座標は 0 以上、width / height 未満。
-    board_width = game_state["board"]["width"]
-    board_height = game_state["board"]["height"]
-
-    if my_head["x"] == 0:
-        is_move_safe["left"] = False
-    if my_head["x"] == board_width - 1:
-        is_move_safe["right"] = False
-    if my_head["y"] == 0:
-        is_move_safe["down"] = False
-    if my_head["y"] == board_height - 1:
-        is_move_safe["up"] = False
-
-    # TODO: Step 2 - Prevent your Battlesnake from colliding with itself
-    # my_body = game_state['you']['body']
-
-    # TODO: Step 3 - Prevent your Battlesnake from colliding with other Battlesnakes
-    # opponents = game_state['board']['snakes']
-
-    # Are there any safe moves left?
-    safe_moves = []
-    for move, isSafe in is_move_safe.items():
-        if isSafe:
-            safe_moves.append(move)
-
-    if len(safe_moves) == 0:
-        print(f"MOVE {game_state['turn']}: No safe moves detected! Moving down")
-        return {"move": "down"}
-
-    # Choose a random move from the safe ones
-    next_move = random.choice(safe_moves)
-
-    # TODO: Step 4 - Move towards food instead of random, to regain health and survive longer
-    # food = game_state['board']['food']
-
-    print(f"MOVE {game_state['turn']}: {next_move}")
-    return {"move": next_move}
+def move(game_state):
+    began = perf_counter()
+    direction, mode = _choose_move(game_state)
+    elapsed = (perf_counter() - began) * 1000
+    print(f"turn={game_state['turn']} move={direction} mode={mode} ms={elapsed:.2f}")
+    return {"move": direction}
 
 
-# Start server when `python main.py` is run
 if __name__ == "__main__":
     from server import run_server
 
