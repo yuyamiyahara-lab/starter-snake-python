@@ -4,7 +4,7 @@ from collections import deque
 
 HUNGRY_HEALTH = 50   # この体力以下なら食べ物を取りに行く
 CHASE_WEIGHT = 8     # 相手の頭を追いかける強さ(相手より長いとき)
-FOOD_WEIGHT = 20     # 食べ物への欲しがり具合(空間支配の点数より大きめにする)
+FOOD_WEIGHT = 5     # 食べ物への欲しがり具合(空間支配の点数より大きめにする)
 OPP_MOVE_WEIGHT = 15     # 相手の逃げ道1つあたりの減点
 TRAP_BONUS = 2000        # 相手の次の手がゼロ = 確定勝ち
 AREA_TRAP_BONUS = 300    # 相手のいる空間が体長より小さい(いずれ詰む)
